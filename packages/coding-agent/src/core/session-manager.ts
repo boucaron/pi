@@ -513,11 +513,24 @@ export function buildContextEntries(
 	return contextEntries;
 }
 
-/**
- * Build the session context from entries using tree traversal.
- * If leafId is provided, walks from that entry to root.
- * Handles compaction and branch summaries along the path.
- */
+/** An entry a context edit may target: a custom message or a user, assistant, or tool-result message. */
+export type ContextEditableEntry = CustomMessageEntry | ContextEditableMessageEntry;
+
+/** A session message entry whose message contributes model-visible content a context edit may change. */
+export interface ContextEditableMessageEntry extends SessionEntryBase {
+	type: "message";
+	message: UserMessage | AssistantMessage | ToolResultMessage;
+}
+
+/** Whether an entry contributes model-visible content that a context edit may omit or replace. */
+export function isContextEditableEntry(entry: SessionEntry): entry is ContextEditableEntry {
+	if (entry.type === "custom_message") return true;
+	return (
+		entry.type === "message" &&
+		(entry.message.role === "user" || entry.message.role === "assistant" || entry.message.role === "toolResult")
+	);
+}
+
 /** Project one entry into model-visible messages, applying its latest context edit if any. */
 export function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
@@ -575,7 +588,11 @@ export function buildSessionProjection(
 	};
 }
 
-/** Build the finalized model context from the canonical session projection. */
+/**
+ * Build the finalized model context from entries using tree traversal, after context edits.
+ * If leafId is provided, walks from that entry to root.
+ * Handles compaction and branch summaries along the path.
+ */
 export function buildSessionContext(
 	entries: SessionEntry[],
 	leafId?: string | null,
@@ -1410,13 +1427,9 @@ export class SessionManager {
 		if (!this.getBranch().some((entry) => entry.id === targetId)) {
 			throw new Error(`Entry ${targetId} is not on the active branch`);
 		}
-		const editable =
-			target.type === "custom_message" ||
-			(target.type === "message" &&
-				(target.message.role === "user" ||
-					target.message.role === "assistant" ||
-					target.message.role === "toolResult"));
-		if (!editable) throw new Error(`Entry ${targetId} does not contribute editable model content`);
+		if (!isContextEditableEntry(target)) {
+			throw new Error(`Entry ${targetId} does not contribute editable model content`);
+		}
 		const targetRole = target.type === "message" ? target.message.role : "custom";
 		const normalizedReplacement =
 			replacement !== null &&

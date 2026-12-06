@@ -1013,10 +1013,13 @@ export interface CustomMessageEntryDraft {
 	details?: unknown;
 }
 
+/** Change a context edit applies to one earlier entry: `null` omits it from model context. */
+export type ContextEditReplacement = ContextEditEntry["replacement"];
+
 export interface ContextEditEntryDraft {
 	type: "context_edit";
 	targetId: string;
-	replacement: ContextEditEntry["replacement"];
+	replacement: ContextEditReplacement;
 }
 
 export interface CompactionEntryDraft {
@@ -1805,6 +1808,14 @@ export interface ExtensionAPI {
 	appendEntry<T = unknown>(customType: string, data?: T): void;
 
 	/**
+	 * Append an append-only edit to one earlier model-visible entry on the active branch, so the next
+	 * provider request omits it (`replacement: null`) or replaces its content. Raw history, usage,
+	 * exports, and the UI timeline keep the original entry. Returns the edit's entry id. Throws when the
+	 * target is unknown, off-branch, or does not contribute editable content.
+	 */
+	appendContextEdit(targetId: string, replacement: ContextEditReplacement): string;
+
+	/**
 	 * Record model usage that the session's own messages do not carry, such as a subagent's run in its
 	 * own session. Session totals and the footer count it; it is not sent to the LLM.
 	 */
@@ -2176,6 +2187,8 @@ export type SendUserMessageHandler = (
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 
+export type AppendContextEditHandler = (targetId: string, replacement: ContextEditReplacement) => string;
+
 /** Usage recorded with `pi.appendUsage()`: `kind` names its source (e.g. "subagent"), `note` qualifies it. */
 export type UsageRecord = Pick<UsageEntry, "kind" | "provider" | "model" | "usage" | "note">;
 
@@ -2264,6 +2277,7 @@ export interface ExtensionActions {
 	sendMessage: SendMessageHandler;
 	sendUserMessage: SendUserMessageHandler;
 	appendEntry: AppendEntryHandler;
+	appendContextEdit: AppendContextEditHandler;
 	appendUsage: AppendUsageHandler;
 	setSessionName: SetSessionNameHandler;
 	getSessionName: GetSessionNameHandler;

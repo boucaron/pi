@@ -1698,6 +1698,19 @@ pi.on("session_start", async (_event, ctx) => {
 });
 ```
 
+### pi.appendContextEdit(targetId, replacement)
+
+Change what the model sees of one earlier entry on the active branch, append-only. `replacement: null` omits the entry from later requests; `{ content }` replaces only its content. Raw history, usage, exports, and the UI timeline keep the original entry, and a later edit can bring an omitted entry back. Returns the edit's entry id. Throws when the target is unknown, off-branch, or does not contribute editable content.
+
+```typescript
+// Drop a failed tool result and the assistant message that asked for it
+pi.appendContextEdit(assistantEntryId, null);
+// Keep the entry, but show shorter content
+pi.appendContextEdit(resultEntryId, { content: "failed: not found" });
+```
+
+Omit an assistant message together with its tool results, or the next request carries results whose calls are gone. The built-in `context` tool does this for the model itself; see [CLI](cli.md#context-editing).
+
 ### pi.appendUsage(record)
 
 Record model usage that the session's own messages do not carry, such as a subagent that runs in its own session. Usage entries do not participate in LLM context and are not shown in the transcript, but the footer's cost, session stats and the per-model breakdown in `/session` count them. `kind` names the source and `note` optionally qualifies it.
@@ -2675,7 +2688,7 @@ The lifecycle is:
 2. Keep loader tools, such as `search_tools`, active.
 3. During loader execution, call `pi.setActiveTools()` with the desired active tool names. Names must already be registered; unknown and `hidden` names are ignored.
 
-Pi also ships a built-in `tool_search` tool. Register tools with `exposure: "deferred"` to make them findable by it instead of writing your own loader; see [Tool Exposure](#tool-exposure).
+Pi also ships a built-in `tool_search` tool. Register tools with `exposure: "deferred"` to make them findable by it instead of writing your own loader; see [Tool Exposure](#tool-exposure). Another built-in tool, `context`, edits what the model sees through [`pi.appendContextEdit()`](#piappendcontextediteditid-targetid-replacement); see [CLI](cli.md#context-editing).
 
 #### Search tool example
 

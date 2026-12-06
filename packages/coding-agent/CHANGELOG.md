@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- `ExtensionActions` gains a required `appendContextEdit` member. Implementations of that interface (tests and custom harnesses that build one) must provide it
+
+### Added
+
+- Added the built-in `context` tool, off by default: the model lists the items of its own context, omits finished attempts and dead ends, and replaces the content of large outputs. Omitting an assistant message also omits its tool results. The edits are append-only `context_edit` entries, so the session, exports, and the UI timeline keep every original entry ([docs/cli.md#context-editing](docs/cli.md#context-editing))
+- Added `pi.appendContextEdit(targetId, replacement)`, which omits or replaces one earlier model-visible entry on the active branch and returns the edit's entry id ([docs/extensions.md#piappendcontextediteditid-targetid-replacement](docs/extensions.md#piappendcontextediteditid-targetid-replacement))
+
 ## [1.8.0] - 2026-12-03
 
 ### New Features

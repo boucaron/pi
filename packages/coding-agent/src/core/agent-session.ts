@@ -3629,6 +3629,16 @@ export class AgentSession {
 						this._emit({ type: "entry_appended", entry });
 					}
 				},
+				// The agent state keeps the raw messages of the run in progress; the projection is rebuilt
+				// per request, so an edit takes effect on the next request without replacing that state.
+				appendContextEdit: (targetId, replacement) => {
+					const entryId = this.sessionManager.appendContextEdit(targetId, replacement);
+					const entry = this.sessionManager.getEntry(entryId);
+					if (entry) {
+						this._emit({ type: "entry_appended", entry });
+					}
+					return entryId;
+				},
 				appendUsage: ({ kind, provider, model, usage, note }) => {
 					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
 					this._emit({ type: "entry_appended", entry });
