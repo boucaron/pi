@@ -261,12 +261,17 @@ export function estimateProjectedContextTokens(
 	return { tokens, usageTokens: 0, trailingTokens: tokens, lastUsageIndex: null };
 }
 
+/** The token count at which compaction triggers: the model window minus the reserved tail. */
+export function compactionThreshold(contextWindow: number, settings: CompactionSettings): number {
+	return contextWindow - settings.reserveTokens;
+}
+
 /**
  * Check if compaction should trigger based on context usage.
  */
 export function shouldCompact(contextTokens: number, contextWindow: number, settings: CompactionSettings): boolean {
 	if (!settings.enabled) return false;
-	return contextTokens > contextWindow - settings.reserveTokens;
+	return contextTokens > compactionThreshold(contextWindow, settings);
 }
 
 // ============================================================================

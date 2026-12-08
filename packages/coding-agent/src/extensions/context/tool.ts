@@ -1,14 +1,15 @@
 /**
- * The `context` tool: lets the model omit items from its own context or replace their content, with
- * append-only edits, so the session keeps everything and the next request sees less.
+ * The `context` tool: lets the model omit items from its own context, replace their content, or search
+ * their text. Edits are append-only, so the session keeps everything and the next request sees less.
  */
 
 import type { TextContent } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
 import { estimateProjectedContextTokens } from "../../core/compaction/compaction.ts";
-import type { ExtensionAPI, ToolDefinition } from "../../core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../../core/extensions/types.ts";
 import type { ReadonlySessionManager } from "../../core/session-manager.ts";
-import { buildContextBranchView, currentAttemptIds, omitGroupIds } from "./items.ts";
+import { buildContextBranchView, type ContextItem, currentAttemptIds, omitGroupIds } from "./items.ts";
+import { MAX_SEARCH_MATCHES, type SearchHit, searchItems } from "./search.ts";
 
 export const CONTEXT_TOOL_NAME = "context";
 
@@ -23,16 +24,18 @@ export const MAX_REPLACEMENT_CHARS = 10_000;
 // The cross-field rules (omit needs targets, replace needs target and content) are wire input the
 // schema cannot express, so execute() checks them.
 export const contextSchema = Type.Object({
-	action: Type.Unsafe<"list" | "omit" | "replace">({
+	action: Type.Unsafe<"list" | "omit" | "replace" | "search">({
 		type: "string",
-		enum: ["list", "omit", "replace"],
-		description: "list: print items with their entry ids; omit: drop targets; replace: swap one item's content",
+		enum: ["list", "omit", "replace", "search"],
+		description:
+			"list: print items with their entry ids; omit: drop targets; replace: swap one item's content; search: find text across items",
 	}),
 	targets: Type.Optional(
 		Type.Array(Type.String({ description: "Entry id from context list, for action omit" }), { minItems: 1 }),
 	),
 	target: Type.Optional(Type.String({ description: "Entry id from context list, for action replace" })),
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
+	query: Type.Optional(Type.String({ description: "Text to look for, for action search" })),
 });
 
 export type ContextToolParams = Static<typeof contextSchema>;
@@ -52,9 +55,20 @@ interface ContextToolResult {
 	details: ContextToolDetails;
 }
 
+/** Prune-rule tuning, resolved from the `contextPruning` setting. */
+export interface ContextPruningRule {
+	enabled: boolean;
+	/** Fraction of the compaction threshold that fires the nudge. */
+	fraction: number;
+	/** Fixed token budget; wins over the fraction when set, and fires even when compaction is disabled. */
+	tokens?: number;
+}
+
 export interface ContextToolOptions {
 	/** Appends the edits. The extension factory passes `pi`; a definition without it refuses to edit. */
 	api?: Pick<ExtensionAPI, "appendContextEdit">;
+	/** Resolved prune-rule settings, read per list call. A definition without it never nudges. */
+	getPruning?: () => ContextPruningRule;
 }
 
 /** The `context` tool definition. Registered inactive; the caller supplies the API that appends edits. */
@@ -65,8 +79,8 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: list items with their entry ids, omit items you no longer need, or replace the content of one item with a shorter version. Omitted items stay in the session; the next request only sees the result of your edits.",
-		promptSnippet: "List, omit, or replace items in the context you see",
+			"Edit what you see of this conversation: list items with their entry ids, omit items you no longer need, replace the content of one item with a shorter version, or search the items' text to recover dropped material. Omitted items stay in the session; the next request only sees the result of your edits.",
+		promptSnippet: "List, omit, replace, or search items in the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
 		exposure: "model-only",
@@ -76,12 +90,14 @@ export function createContextToolDefinition(
 			`Use ${CONTEXT_TOOL_NAME} to drop failed attempts and dead ends, and to shorten tool output you have already used.`,
 			`Call ${CONTEXT_TOOL_NAME} with action "list" first to get entry ids.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
+			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
 			`Never edit the items of the request that is running now.`,
 		],
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
 			const sessionManager = ctx.sessionManager;
 			const view = buildContextBranchView(sessionManager);
-			if (params.action === "list") return listResult(view);
+			if (params.action === "list") return listResult(view, ctx, sessionManager, options.getPruning?.());
+			if (params.action === "search") return searchResult(view, params.query);
 
 			const { api } = options;
 			if (!api) throw new Error("the context tool was registered without an extension API");
@@ -145,14 +161,76 @@ function editOf(params: ContextToolParams): ContextEdit {
 }
 
 /** One line per branch item: id, kind, tool and error for results, edit state, tokens, preview. */
-function listResult(view: ReturnType<typeof buildContextBranchView>): ContextToolResult {
+function listResult(
+	view: ReturnType<typeof buildContextBranchView>,
+	ctx: ExtensionToolContext,
+	sessionManager: ReadonlySessionManager,
+	pruning: ContextPruningRule | undefined,
+): ContextToolResult {
 	const lines = view.items.map((item) => {
-		const label =
-			item.kind === "tool_result" ? `${item.kind} ${item.toolName}${item.isError ? " (error)" : ""}` : item.kind;
-		return `${item.id} ${label} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`;
+		return `${item.id} ${itemLabel(item)} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`;
 	});
-	const text = lines.length === 0 ? "The context is empty." : `Context items:\n${lines.join("\n")}`;
+	// Usage is the provider's own count for the last request, corrected for edits; right after a compaction
+	// it is unknown until the next response, and a session without a model has no window at all.
+	const usage = ctx.getContextUsage();
+	const tokens = usage?.tokens ?? projectedTokens(sessionManager);
+	const total = contextTotalLine(tokens, usage?.contextWindow ?? 0, view.items.length);
+	const nudge = pruneNudge(tokens, usage?.compactionThreshold, pruning);
+	const text =
+		lines.length === 0
+			? [total, nudge, "The context is empty."].filter((line) => line !== undefined).join("\n")
+			: [total, nudge, "Context items:", lines.join("\n")].filter((line) => line !== undefined).join("\n");
 	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], tokensFreed: 0 } };
+}
+
+/** One line of matches: the item's id, label, edit state, and a window of its text around the match. */
+function searchResult(view: ReturnType<typeof buildContextBranchView>, query: string | undefined): ContextToolResult {
+	const trimmed = query?.trim() ?? "";
+	if (trimmed === "") throw new Error('action "search" requires a non-empty query');
+	const { hits, matches } = searchItems(view, trimmed);
+	const capped = matches > hits.length ? [`Showing the first ${MAX_SEARCH_MATCHES} of ${matches} matches.`] : [];
+	const lines = hits.length === 0 ? [`No matches for "${trimmed}".`] : [...hits.map(hitLine), ...capped];
+	return {
+		content: [{ type: "text", text: lines.join("\n") }],
+		details: { omitted: [], replaced: [], tokensFreed: 0 },
+	};
+}
+
+function hitLine(hit: SearchHit): string {
+	return `${hit.item.id} ${itemLabel(hit.item)} [${hit.item.state}] | ${hit.snippet}`;
+}
+
+function itemLabel(item: ContextItem): string {
+	return item.kind === "tool_result" ? `${item.kind} ${item.toolName}${item.isError ? " (error)" : ""}` : item.kind;
+}
+
+/**
+ * The size the whole context costs now, against the model's window: the number the per-item lines cannot
+ * give, since they leave out the system prompt and messages that have not been sent yet.
+ */
+function contextTotalLine(tokens: number, contextWindow: number, itemCount: number): string {
+	const items = `${itemCount} item${itemCount === 1 ? "" : "s"}`;
+	if (contextWindow <= 0) return `Context: ${tokens} tokens across ${items}.`;
+	return `Context: ${tokens} of ${contextWindow} tokens (${Math.round((tokens / contextWindow) * 100)}%), across ${items}.`;
+}
+
+/**
+ * The prune nudge, when the context is large enough to matter: at the configured fraction of the
+ * compaction threshold, or at a fixed token budget. Riding on the list output costs no extra round trip.
+ */
+function pruneNudge(
+	tokens: number,
+	threshold: number | null | undefined,
+	pruning: ContextPruningRule | undefined,
+): string | undefined {
+	if (pruning === undefined || !pruning.enabled) return undefined;
+	if (pruning.tokens !== undefined) {
+		return tokens >= pruning.tokens
+			? `Context is over the pruning budget of ${pruning.tokens} tokens. Prune with omit or replace to make room.`
+			: undefined;
+	}
+	if (threshold === undefined || threshold === null || tokens < pruning.fraction * threshold) return undefined;
+	return `Context is at ${Math.round((tokens / threshold) * 100)}% of the compaction threshold. Prune with omit or replace to make room.`;
 }
 
 /** Append a `null` edit for every entry of each target's group, and return the entries omitted. */

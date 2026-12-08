@@ -72,6 +72,7 @@ import {
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
+	compactionThreshold,
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
@@ -4468,6 +4469,12 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
+		// A threshold of zero or less means compaction fires on any content, so there is no
+		// distance to it for a prune rule to aim at.
+		const settings = this.settingsManager.getCompactionSettings(model);
+		const threshold = compactionThreshold(contextWindow, settings);
+		const compactionThresholdValue = settings.enabled && threshold > 0 ? threshold : null;
+
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.
@@ -4493,7 +4500,8 @@ export class AgentSession {
 			const hasPostCompactionUsage = branch
 				.slice(compactionIndex + 1)
 				.some((entry) => projectedAssistants.has(entry.id));
-			if (!hasPostCompactionUsage) return { tokens: null, contextWindow, percent: null };
+			if (!hasPostCompactionUsage)
+				return { tokens: null, contextWindow, percent: null, compactionThreshold: compactionThresholdValue };
 		}
 
 		const estimate = estimateProjectedContextTokens(projection, branch);
@@ -4503,6 +4511,7 @@ export class AgentSession {
 			tokens: estimate.tokens,
 			contextWindow,
 			percent,
+			compactionThreshold: compactionThresholdValue,
 		};
 	}
 

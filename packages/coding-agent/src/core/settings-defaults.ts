@@ -15,6 +15,10 @@ export const SETTINGS_DEFAULTS = {
 		reserveTokens: 16384,
 		skipPrompt: false,
 	},
+	contextPruning: {
+		enabled: true,
+		fraction: 0.75,
+	},
 	retry: {
 		enabled: true,
 		maxRetries: 3,

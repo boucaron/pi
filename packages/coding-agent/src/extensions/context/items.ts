@@ -133,13 +133,19 @@ function kindOf(entry: ContextEditableEntry): ContextItemKind {
 	return role === "toolResult" ? "tool_result" : "user";
 }
 
+/** The entry's own content text: what the list preview shows and what search matches over. Tool-call arguments are not part of it. */
+export function entryText(entry: ContextEditableEntry): string {
+	if (entry.type === "custom_message") return contentText(entry.content);
+	return contentText(entry.message.content);
+}
+
 /** Preview from the entry's own content, so it stays readable after an edit replaced what the model sees. */
 function previewOf(entry: ContextEditableEntry): string {
-	if (entry.type === "custom_message") return preview(contentText(entry.content));
+	if (entry.type === "custom_message") return preview(entryText(entry));
 	const { message } = entry;
-	if (message.role !== "assistant") return preview(contentText(message.content));
+	if (message.role !== "assistant") return preview(entryText(entry));
 	const calls = toolCallsOf(message).map((call) => call.name);
-	const text = preview(contentText(message.content));
+	const text = preview(entryText(entry));
 	return calls.length === 0 ? text : `${text} [calls: ${calls.join(", ")}]`.trim();
 }
 

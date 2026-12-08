@@ -188,7 +188,9 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 ### Context editing
 
-`context` is off by default; enable it with `"defaultTools": ["+context"]` or `--tools`. Its three actions edit the items the model sees: `list` prints them with their entry ids, `omit` drops items from later requests, and `replace` gives one item shorter content. Omitting an assistant message also omits its tool results, so a request stays valid. The edits are append-only `context_edit` entries (see [ContextEditEntry](session-format.md#contexteditentry)): the session keeps every original entry, the UI timeline is unchanged, and a later edit can bring an omitted item back.
+`context` is off by default; enable it with `"defaultTools": ["+context"]` or `--tools`. Its four actions edit the items the model sees: `list` prints them with their entry ids and one line giving the tokens the whole context costs against the model's window, `omit` drops items from later requests, `replace` gives one item shorter content, and `search` looks for a query (literal, case-insensitive) in the text of any item on the active branch — including omitted ones — returning up to 10 matches with a short window around each. Omitting an assistant message also omits its tool results, so a request stays valid. The edits are append-only `context_edit` entries (see [ContextEditEntry](session-format.md#contexteditentry)): the session keeps every original entry, the UI timeline is unchanged, and a later edit can bring an omitted item back.
+
+When the context grows large, the `list` output gains a prune nudge: by default once tokens reach 75% of the compaction threshold, tunable with the `contextPruning` setting (a fixed `contextPruning.tokens` budget instead of the fraction, or `contextPruning.enabled: false` to silence it; see [Settings](settings.md)).
 
 <a id="resource-options"></a>
 

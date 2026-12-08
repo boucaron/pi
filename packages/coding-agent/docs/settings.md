@@ -84,6 +84,14 @@ Compaction token values must be non-negative safe integers. Each value resolves 
 
 See [Compaction Reference](compaction.md) for trigger, summarization, and validation behavior.
 
+### Context pruning
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `contextPruning.enabled` | boolean | `true` | Append a prune nudge to the `context` tool's `list` output when the context grows large. |
+| `contextPruning.fraction` | number | `0.75` | Fraction of the compaction threshold that fires the nudge. No effect when compaction is disabled or the reserved tail leaves no room. |
+| `contextPruning.tokens` | number | None | Fixed token budget that fires the nudge instead of the fraction, and also fires when compaction is disabled. |
+
 ### Branch summaries
 
 | Setting | Type | Default | Description |

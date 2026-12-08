@@ -2,7 +2,7 @@ import { type Static, type TSchemaOptions, Type } from "typebox";
 import { ModelThinkingLevelSchema } from "./pi-ai-schemas.ts";
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 
-function nonNegativeSafeInteger(options: { default?: number } = {}) {
+function nonNegativeSafeInteger(options: { description?: string; default?: number } = {}) {
 	return Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER, ...options });
 }
 
@@ -22,6 +22,25 @@ const CompactionSettingsSchema = Type.Object({
 	modelOverrides: Type.Optional(
 		Type.Record(Type.String(), CompactionModelOverrideSchema, {
 			description: 'Per-model overrides keyed by exact "provider/modelId" strings.',
+		}),
+	),
+});
+
+const ContextPruningSettingsSchema = Type.Object({
+	enabled: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.contextPruning.enabled })),
+	fraction: Type.Optional(
+		Type.Number({
+			minimum: 0,
+			maximum: 1,
+			description:
+				"Fraction of the compaction threshold at which the context tool's list output gains a prune nudge.",
+			default: SETTINGS_DEFAULTS.contextPruning.fraction,
+		}),
+	),
+	tokens: Type.Optional(
+		nonNegativeSafeInteger({
+			description:
+				"Fixed token budget that fires the prune nudge instead of the fraction; also fires when compaction is disabled.",
 		}),
 	),
 });
@@ -273,6 +292,7 @@ export const SettingsSchema = Type.Object(
 		theme: Type.Optional(Type.String()),
 		compaction: Type.Optional(CompactionSettingsSchema),
 		branchSummary: Type.Optional(BranchSummarySettingsSchema),
+		contextPruning: Type.Optional(ContextPruningSettingsSchema),
 		retry: Type.Optional(RetrySettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),
 		externalEditor: Type.Optional(
@@ -492,6 +512,7 @@ type SettingsInput = Static<typeof SettingsSchema>;
 export interface CompactionModelOverride extends Static<typeof CompactionModelOverrideSchema> {}
 export interface CompactionSettings extends Static<typeof CompactionSettingsSchema> {}
 export interface BranchSummarySettings extends Static<typeof BranchSummarySettingsSchema> {}
+export interface ContextPruningSettings extends Static<typeof ContextPruningSettingsSchema> {}
 export interface ProviderRetrySettings extends Static<typeof ProviderRetrySettingsSchema> {}
 export interface RetrySettings extends Omit<Static<typeof RetrySettingsSchema>, "maxDelayMs"> {}
 export interface TerminalSettings extends Static<typeof TerminalSettingsSchema> {}

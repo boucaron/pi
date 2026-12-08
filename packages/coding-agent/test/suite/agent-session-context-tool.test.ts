@@ -102,6 +102,93 @@ describe("AgentSession context tool", () => {
 		expect(harness.sessionManager.getBranch().some((entry) => entry.id === resultEntryId)).toBe(true);
 	});
 
+	it("reports the context total against the model's window", async () => {
+		const { harness } = await createPlantedHarness();
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		// The faux model declares a 128000-token window, which is what getContextUsage() reports to the tool.
+		expect(getMessageText(result)).toMatch(/^Context: \d+ of 128000 tokens \(\d+%\), across \d+ items\./);
+	});
+
+	it("nudges to prune on list when the context passes the pruning budget", async () => {
+		const { harness } = await createPlantedHarness({ settings: { contextPruning: { tokens: 1 } } });
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		expect(getMessageText(result)).toContain("pruning budget");
+	});
+
+	it("fires the threshold rule against the compaction threshold from getContextUsage", async () => {
+		// A fraction of 0 fires on any tokens; the line only appears because getContextUsage()
+		// reports a real compaction threshold for the model (window minus the reserve).
+		const { harness } = await createPlantedHarness({ settings: { contextPruning: { fraction: 0 } } });
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		expect(getMessageText(result)).toMatch(/at \d+% of the compaction threshold/);
+	});
+
+	it("stays quiet when the prune rule is disabled", async () => {
+		const { harness } = await createPlantedHarness({
+			settings: { contextPruning: { enabled: false, tokens: 0 } },
+		});
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		expect(getMessageText(result)).not.toContain("Prune with omit");
+	});
+
+	it("searches text of an omitted item", async () => {
+		const { harness, resultEntryId } = await createPlantedHarness();
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "omit", targets: [resultEntryId] })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall("context", { action: "search", query: "command not found" })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		const text = getMessageText(result);
+		expect(text).toContain(`>>command not found<<`);
+		expect(text).toContain("[omitted]");
+	});
+
 	it("replaces one item's content in the next request", async () => {
 		const { harness, resultEntryId } = await createPlantedHarness();
 		const requests: string[][] = [];

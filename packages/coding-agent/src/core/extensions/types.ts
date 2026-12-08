@@ -336,6 +336,8 @@ export interface ContextUsage {
 	contextWindow: number;
 	/** Context usage as percentage of context window, or null if tokens is unknown. */
 	percent: number | null;
+	/** Token count at which compaction triggers for the model, or null when compaction is disabled or the reserved tail leaves no room. */
+	compactionThreshold: number | null;
 }
 
 export interface CompactOptions {

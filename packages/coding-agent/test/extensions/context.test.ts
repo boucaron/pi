@@ -1,9 +1,11 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { ContextEditReplacement, ExtensionToolContext } from "../../src/core/extensions/types.ts";
+import type { ContextEditReplacement, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { buildContextBranchView, currentAttemptIds, omitGroupIds } from "../../src/extensions/context/items.ts";
+import { MAX_SEARCH_MATCHES } from "../../src/extensions/context/search.ts";
 import {
+	type ContextPruningRule,
 	type ContextToolDetails,
 	type ContextToolParams,
 	createContextToolDefinition,
@@ -66,13 +68,14 @@ function createSession(): SessionManager {
 async function execute(
 	sessionManager: SessionManager,
 	params: ContextToolParams,
-	options: { toolCallId?: string } = {},
+	options: { toolCallId?: string; contextUsage?: ContextUsage; pruning?: ContextPruningRule } = {},
 ): Promise<{
 	text: string;
 	details: ContextToolDetails;
 	edits: { targetId: string; replacement: ContextEditReplacement }[];
 }> {
 	const edits: { targetId: string; replacement: ContextEditReplacement }[] = [];
+	const pruning = options.pruning;
 	const tool = createContextToolDefinition({
 		api: {
 			appendContextEdit: (targetId, replacement) => {
@@ -80,9 +83,11 @@ async function execute(
 				return sessionManager.appendContextEdit(targetId, replacement);
 			},
 		},
+		getPruning: pruning === undefined ? undefined : () => pruning,
 	});
 	const result = await tool.execute(options.toolCallId ?? "call_current", params, undefined, undefined, {
 		sessionManager,
+		getContextUsage: () => options.contextUsage,
 	} as unknown as ExtensionToolContext);
 	const text = result.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
 	return { text, details: result.details, edits };
@@ -159,6 +164,98 @@ describe("context tool edits", () => {
 		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
 	});
 
+	it("reports the context total against the model's window", async () => {
+		const sessionManager = createSession();
+		const { text } = await execute(
+			sessionManager,
+			{ action: "list" },
+			{
+				contextUsage: { tokens: 90120, contextWindow: 200000, percent: 45, compactionThreshold: null },
+			},
+		);
+
+		expect(text.startsWith("Context: 90120 of 200000 tokens (45%), across 3 items.\n")).toBe(true);
+	});
+
+	it("estimates the total itself when the provider's count is unknown", async () => {
+		const sessionManager = createSession();
+		const { text } = await execute(
+			sessionManager,
+			{ action: "list" },
+			{
+				contextUsage: { tokens: null, contextWindow: 200000, percent: null, compactionThreshold: null },
+			},
+		);
+
+		expect(text).toMatch(/^Context: [1-9]\d* of 200000 tokens \(\d+%\), across 3 items\./);
+	});
+
+	it("leaves out the window when the session reports no usage", async () => {
+		const sessionManager = createSession();
+		const { text } = await execute(sessionManager, { action: "list" });
+
+		expect(text.startsWith("Context: ")).toBe(true);
+		expect(text).toMatch(/^Context: [1-9]\d* tokens across 3 items\./);
+	});
+
+	it("nudges to prune when the context passes the fixed token budget", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75, tokens: 10 };
+
+		const { text } = await execute(sessionManager, { action: "list" }, { pruning });
+		expect(text).toContain("pruning budget of 10 tokens");
+	});
+
+	it("fires the budget nudge even with no compaction threshold", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75, tokens: 10 };
+
+		const { text } = await execute(
+			sessionManager,
+			{ action: "list" },
+			{ contextUsage: { tokens: 50, contextWindow: 200000, percent: 0, compactionThreshold: null }, pruning },
+		);
+		expect(text).toContain("pruning budget of 10 tokens");
+	});
+
+	it("stays quiet below the budget and the threshold fraction", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75, tokens: 100_000 };
+
+		const { text } = await execute(
+			sessionManager,
+			{ action: "list" },
+			{
+				contextUsage: { tokens: 90_000, contextWindow: 200_000, percent: 45, compactionThreshold: 100_000 },
+				pruning,
+			},
+		);
+		expect(text).not.toContain("Prune with omit");
+	});
+
+	it("fires the threshold nudge at the configured fraction", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75 };
+
+		const { text } = await execute(
+			sessionManager,
+			{ action: "list" },
+			{
+				contextUsage: { tokens: 90_000, contextWindow: 200_000, percent: 45, compactionThreshold: 100_000 },
+				pruning,
+			},
+		);
+		expect(text).toContain("at 90% of the compaction threshold");
+	});
+
+	it("never nudges when pruning is disabled", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: false, fraction: 0, tokens: 0 };
+
+		const { text } = await execute(sessionManager, { action: "list" }, { pruning });
+		expect(text).not.toContain("Prune with omit");
+	});
+
 	it("replaces one item's content", async () => {
 		const sessionManager = createSession();
 		const resultId = buildContextBranchView(sessionManager).items[2].id;
@@ -221,6 +318,43 @@ describe("context tool edits", () => {
 		const targets = Array.from({ length: MAX_TARGETS_PER_CALL + 1 }, (_, index) => `dead${index}`);
 
 		await expect(execute(sessionManager, { action: "omit", targets })).rejects.toThrow(/At most 20 targets per call/);
+	});
+
+	it("searches item text case-insensitively and marks the match", async () => {
+		const sessionManager = createSession();
+
+		const { text, details } = await execute(sessionManager, { action: "search", query: "COMMAND" });
+
+		expect(text).toContain("tool_result bash (error) [projected] | ");
+		expect(text).toContain(">>command<< not found");
+		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
+	});
+
+	it("reports no matches", async () => {
+		const sessionManager = createSession();
+
+		const { text } = await execute(sessionManager, { action: "search", query: "zzz" });
+
+		expect(text).toBe('No matches for "zzz".');
+	});
+
+	it("requires a non-empty query", async () => {
+		const sessionManager = createSession();
+
+		await expect(execute(sessionManager, { action: "search" })).rejects.toThrow(/non-empty query/);
+		await expect(execute(sessionManager, { action: "search", query: "   " })).rejects.toThrow(/non-empty query/);
+	});
+
+	it("caps the matches and says how many were cut off", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < MAX_SEARCH_MATCHES + 1; index++) {
+			sessionManager.appendMessage(userMessage(`question with needle ${index}`));
+		}
+
+		const { text } = await execute(sessionManager, { action: "search", query: "needle" });
+
+		expect(text).toContain(`Showing the first ${MAX_SEARCH_MATCHES} of ${MAX_SEARCH_MATCHES + 1} matches.`);
+		expect(text.split("\n").length).toBe(MAX_SEARCH_MATCHES + 1);
 	});
 
 	it("caps the replacement size", async () => {

@@ -111,6 +111,7 @@ describe("AgentSession.getSessionStats", () => {
 			expect(stats.contextUsage?.tokens).toBe(200);
 			expect(stats.contextUsage?.contextWindow).toBe(model.contextWindow);
 			expect(stats.contextUsage?.percent).toBe((200 / model.contextWindow) * 100);
+			expect(stats.contextUsage?.compactionThreshold).toBe((model.contextWindow ?? 0) - 16384);
 		} finally {
 			session.dispose();
 		}
@@ -134,6 +135,8 @@ describe("AgentSession.getSessionStats", () => {
 			expect(stats.contextUsage).toBeDefined();
 			expect(stats.contextUsage?.tokens).toBeNull();
 			expect(stats.contextUsage?.percent).toBeNull();
+			// The threshold does not depend on the unknown token count.
+			expect(stats.contextUsage?.compactionThreshold).toBe((model.contextWindow ?? 0) - 16384);
 		} finally {
 			session.dispose();
 		}
