@@ -24,11 +24,11 @@ export const MAX_REPLACEMENT_CHARS = 10_000;
 // The cross-field rules (omit needs targets, replace needs target and content) are wire input the
 // schema cannot express, so execute() checks them.
 export const contextSchema = Type.Object({
-	action: Type.Unsafe<"list" | "omit" | "replace" | "search">({
+	action: Type.Unsafe<"size" | "list" | "omit" | "replace" | "search">({
 		type: "string",
-		enum: ["list", "omit", "replace", "search"],
+		enum: ["size", "list", "omit", "replace", "search"],
 		description:
-			"list: print items with their entry ids; omit: drop targets; replace: swap one item's content; search: find text across items",
+			"size: print only the context size, without items; list: print items with their entry ids; omit: drop targets; replace: swap one item's content; search: find text across items",
 	}),
 	targets: Type.Optional(
 		Type.Array(Type.String({ description: "Entry id from context list, for action omit" }), { minItems: 1 }),
@@ -79,8 +79,8 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: list items with their entry ids, omit items you no longer need, replace the content of one item with a shorter version, or search the items' text to recover dropped material. Omitted items stay in the session; the next request only sees the result of your edits.",
-		promptSnippet: "List, omit, replace, or search items in the context you see",
+			"Edit what you see of this conversation: report the context size, list items with their entry ids, omit items you no longer need, replace the content of one item with a shorter version, or search the items' text to recover dropped material. Omitted items stay in the session; the next request only sees the result of your edits.",
+		promptSnippet: "Report or edit the size and items of the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
 		exposure: "model-only",
@@ -88,7 +88,8 @@ export function createContextToolDefinition(
 		reachesTools: () => [],
 		promptGuidelines: [
 			`Use ${CONTEXT_TOOL_NAME} to drop failed attempts and dead ends, and to shorten tool output you have already used.`,
-			`Call ${CONTEXT_TOOL_NAME} with action "list" first to get entry ids.`,
+			`Call ${CONTEXT_TOOL_NAME} with action "size" when you only need the current token usage; it costs far less than the item list.`,
+			`Call ${CONTEXT_TOOL_NAME} with action "list" to get entry ids before omitting or replacing.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
 			`Never edit the items of the request that is running now.`,
@@ -96,6 +97,7 @@ export function createContextToolDefinition(
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
 			const sessionManager = ctx.sessionManager;
 			const view = buildContextBranchView(sessionManager);
+			if (params.action === "size") return sizeResult(view, ctx, sessionManager, options.getPruning?.());
 			if (params.action === "list") return listResult(view, ctx, sessionManager, options.getPruning?.());
 			if (params.action === "search") return searchResult(view, params.query);
 
@@ -160,6 +162,19 @@ function editOf(params: ContextToolParams): ContextEdit {
 	return { action: "replace", target: params.target, content: params.content };
 }
 
+/** The context size without its items: what the context costs, and the prune nudge when it fires. */
+function sizeResult(
+	view: ReturnType<typeof buildContextBranchView>,
+	ctx: ExtensionToolContext,
+	sessionManager: ReadonlySessionManager,
+	pruning: ContextPruningRule | undefined,
+): ContextToolResult {
+	return {
+		content: [{ type: "text", text: sizeLines(view, ctx, sessionManager, pruning).join("\n") }],
+		details: { omitted: [], replaced: [], tokensFreed: 0 },
+	};
+}
+
 /** One line per branch item: id, kind, tool and error for results, edit state, tokens, preview. */
 function listResult(
 	view: ReturnType<typeof buildContextBranchView>,
@@ -170,17 +185,32 @@ function listResult(
 	const lines = view.items.map((item) => {
 		return `${item.id} ${itemLabel(item)} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`;
 	});
+	const size = sizeLines(view, ctx, sessionManager, pruning);
+	const text =
+		lines.length === 0
+			? [...size, "The context is empty."].join("\n")
+			: [...size, "Context items:", lines.join("\n")].join("\n");
+	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], tokensFreed: 0 } };
+}
+
+/**
+ * The size of the whole context: the total line and, when the prune rule fires, the nudge. Shared by
+ * `size` and `list`, so both report the same numbers.
+ */
+function sizeLines(
+	view: ReturnType<typeof buildContextBranchView>,
+	ctx: ExtensionToolContext,
+	sessionManager: ReadonlySessionManager,
+	pruning: ContextPruningRule | undefined,
+): string[] {
 	// Usage is the provider's own count for the last request, corrected for edits; right after a compaction
 	// it is unknown until the next response, and a session without a model has no window at all.
 	const usage = ctx.getContextUsage();
 	const tokens = usage?.tokens ?? projectedTokens(sessionManager);
-	const total = contextTotalLine(tokens, usage?.contextWindow ?? 0, view.items.length);
-	const nudge = pruneNudge(tokens, usage?.compactionThreshold, pruning);
-	const text =
-		lines.length === 0
-			? [total, nudge, "The context is empty."].filter((line) => line !== undefined).join("\n")
-			: [total, nudge, "Context items:", lines.join("\n")].filter((line) => line !== undefined).join("\n");
-	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], tokensFreed: 0 } };
+	return [
+		contextTotalLine(tokens, usage?.contextWindow ?? 0, view.items.length),
+		pruneNudge(tokens, usage?.compactionThreshold, pruning),
+	].filter((line) => line !== undefined);
 }
 
 /** One line of matches: the item's id, label, edit state, and a window of its text around the match. */
@@ -211,12 +241,13 @@ function itemLabel(item: ContextItem): string {
 function contextTotalLine(tokens: number, contextWindow: number, itemCount: number): string {
 	const items = `${itemCount} item${itemCount === 1 ? "" : "s"}`;
 	if (contextWindow <= 0) return `Context: ${tokens} tokens across ${items}.`;
-	return `Context: ${tokens} of ${contextWindow} tokens (${Math.round((tokens / contextWindow) * 100)}%), across ${items}.`;
+	const percent = Math.round((tokens / contextWindow) * 100);
+	return `Context: ${tokens} of ${contextWindow} tokens (${percent}%), ${contextWindow - tokens} free, across ${items}.`;
 }
 
 /**
  * The prune nudge, when the context is large enough to matter: at the configured fraction of the
- * compaction threshold, or at a fixed token budget. Riding on the list output costs no extra round trip.
+ * compaction threshold, or at a fixed token budget. Riding on the size output costs no extra round trip.
  */
 function pruneNudge(
 	tokens: number,

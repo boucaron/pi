@@ -174,7 +174,36 @@ describe("context tool edits", () => {
 			},
 		);
 
-		expect(text.startsWith("Context: 90120 of 200000 tokens (45%), across 3 items.\n")).toBe(true);
+		expect(text.startsWith("Context: 90120 of 200000 tokens (45%), 109880 free, across 3 items.\n")).toBe(true);
+	});
+
+	it("reports the size without any item line", async () => {
+		const sessionManager = createSession();
+		const { text, details } = await execute(sessionManager, { action: "size" });
+
+		expect(text).toMatch(/^Context: [1-9]\d* tokens across 3 items\.$/);
+		expect(text).not.toContain("user");
+		expect(text).not.toContain("Context items:");
+		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
+	});
+
+	it("reports free tokens against the window on size", async () => {
+		const sessionManager = createSession();
+		const { text } = await execute(
+			sessionManager,
+			{ action: "size" },
+			{ contextUsage: { tokens: 90120, contextWindow: 200000, percent: 45, compactionThreshold: null } },
+		);
+
+		expect(text).toBe("Context: 90120 of 200000 tokens (45%), 109880 free, across 3 items.");
+	});
+
+	it("nudges on size when the context passes the fixed token budget", async () => {
+		const sessionManager = createSession();
+		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75, tokens: 10 };
+
+		const { text } = await execute(sessionManager, { action: "size" }, { pruning });
+		expect(text).toContain("pruning budget of 10 tokens");
 	});
 
 	it("estimates the total itself when the provider's count is unknown", async () => {
@@ -187,7 +216,7 @@ describe("context tool edits", () => {
 			},
 		);
 
-		expect(text).toMatch(/^Context: [1-9]\d* of 200000 tokens \(\d+%\), across 3 items\./);
+		expect(text).toMatch(/^Context: [1-9]\d* of 200000 tokens \(\d+%\), \d+ free, across 3 items\./);
 	});
 
 	it("leaves out the window when the session reports no usage", async () => {

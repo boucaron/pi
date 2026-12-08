@@ -115,7 +115,23 @@ describe("AgentSession context tool", () => {
 			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
 		);
 		// The faux model declares a 128000-token window, which is what getContextUsage() reports to the tool.
-		expect(getMessageText(result)).toMatch(/^Context: \d+ of 128000 tokens \(\d+%\), across \d+ items\./);
+		expect(getMessageText(result)).toMatch(/^Context: \d+ of 128000 tokens \(\d+%\), \d+ free, across \d+ items\./);
+	});
+
+	it("reports the size on size without item lines", async () => {
+		const { harness } = await createPlantedHarness();
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "size" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		expect(getMessageText(result)).toMatch(/^Context: \d+ of 128000 tokens \(\d+%\), \d+ free, across \d+ items\./);
+		expect(getMessageText(result)).not.toContain("Context items:");
 	});
 
 	it("nudges to prune on list when the context passes the pruning budget", async () => {
