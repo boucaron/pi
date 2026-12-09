@@ -2,7 +2,7 @@
 // window as it is (`WindowMachine`: its state and the three fields recovery reads) and an event to the next and its
 // effects. The table is ERNDL-1474's "The window's states (macOS and Windows apps)" with ERNDL-1185's "Recovery" rows,
 // shared with the macOS app: the same states, events, effects and debug strings. Both run as
-// `apps/p4/plugins/host-bridge/test/fixture/reference-window.ts`, whose traces (`conformance.json`, `windowTraces`)
+// `apps/p4/plugins/host-bridge/spec/reference-window.ts`, whose traces (`conformance.json`, `windowTraces`)
 // this table passes (ConformanceTests; the app's `Said` only where the bridge speaks, as the model does). The window's
 // model (PageModel) feeds it what happens (WebView2's navigations, processes and scripts, the channel, the sign-in's
 // scripts, the page's bridge, the person's Reload, Sign in and Show anyway) and runs the effects it returns; how it
@@ -14,7 +14,7 @@
 //   Connecting     the channel is asked for the Pi's origin
 //   WaitingForPi   no Pi answered, or the Pi could not be reached: asked again after a second
 //   Opening        the Pi's `/_p4/signed-in` loads, a document of the Pi's origin the sign-in's scripts run in
-//   Checking       a script there checks the sign-in the web view keeps (`localStorage["p4.sign-in"]`)
+//   Checking       a script there checks the sign-in the web view keeps (`localStorage["pi.sign-in"]`)
 //   Redeeming      none kept, or refused: a script there redeems an owner link the channel gave, and keeps the sign-in
 //   SignedOut      the page said it holds no sign-in (`signedOut`): covered, with Sign in
 //   Measuring      signed in, waiting for the window's first safe areas before the route loads
@@ -70,17 +70,18 @@
 //   `hello` or a commit (`SpeaksBridge`), also once it is covered again; the latest `hello` still on its way then can
 //   no longer fail (PageModel).
 // - A page with no sign-in says so (the bridge's `signedOut`, capability `signIn`, ERNDL-1474, section 6) after each
-//   `hello` the app sends, before its `ready`: shown, or loading a document of the Pi that is there, the window goes to
-//   `SignedOut`, which nothing but a sign-in leaves (the `ready` that follows keeps the cover). Until a document of the
-//   Pi committed, one counts for nothing (a crashed or replaced document's, or the new one's before its commit): the
-//   commit sends another `hello`, which a page with no sign-in answers with `signedOut` again. One heard during a
-//   navigation away belongs to the document that said it and waits for the navigation's end, as a `ready` meanwhile
-//   does (`SignedOutMeanwhile`): a commit drops it, a settled end without one applies it, also under a fallback with a
-//   document of the Pi there (Sign in, not Show anyway); Show anyway keeps it, and a crash, the browser's end, a
-//   sign-in, a refused load of the app's or a fallback with no document drop it. The limits: until p4's base reloads a
-//   page whose sign-in the server refuses, such a page shows itself signed out in place and says nothing, and the
-//   window stays shown on it; and a `signedOut` carries no number, so one of the document before that WebView2 hands
-//   over after the next document's commit signs that document out too.
+//   `hello` the app sends, before its `ready`, numbered as that `hello`. Told by number, as `ready`: one counts only
+//   with the number of the latest `hello` the app said to the document there or a newer one (`LatestHello`, kept until
+//   the page leaves: a `bye`, a `hello` in another version, a commit, a crash, the browser's end, a sign-in), also
+//   after its `ready`. Shown, or loading a document of the Pi that is there, the window goes to `SignedOut`, which
+//   nothing but a sign-in leaves (the `ready` that follows keeps the cover). Until a document of the Pi committed, one
+//   counts for nothing (a crashed or replaced document's, or the new one's before its commit): the commit sends another
+//   `hello`, which a page with no sign-in answers with `signedOut` again. One heard during a navigation away belongs to
+//   the document that said it and waits for the navigation's end, as a `ready` meanwhile does (`SignedOutMeanwhile`): a
+//   commit drops it, a settled end without one applies it, also under a fallback with a document of the Pi there (Sign
+//   in, not Show anyway); Show anyway keeps it, and a crash, the browser's end, a sign-in, a refused load of the app's
+//   or a fallback with no document drop it. p4's base runs the bridge's signed-out script in every page whose head
+//   reads no sign-in, and reloads a page whose sign-in the server refuses into such a document.
 //
 // Trust. A document of the Pi is one on its origin, no error page and no `about:` page (`Document`); in `Loading` one
 // committed since the load, whichever navigation committed it: answering the latest `hello`, it is shown, or kept while
@@ -100,6 +101,20 @@ namespace Pi.Core;
 public sealed record WindowMachine(WindowState State, bool Recovered, string? Route)
 {
 	/// <summary>
+	/// The number of the latest <c>hello</c> the app said to the document there, until the page leaves (a <c>bye</c>, a
+	/// <c>hello</c> in another version, a commit, a crash, the browser's end, a sign-in): a <c>signedOut</c> counts with
+	/// it or a newer one (ERNDL-1474, section 6), also after its <c>ready</c> and over a page shown anyway; the number
+	/// is kept under the fallback, where a <c>signedOut</c> changes nothing. A window made in a state starts with the
+	/// number that state asked.
+	/// </summary>
+	public long? LatestHello { get; init; } = State switch
+	{
+		WindowState.Loading loading => loading.Asked,
+		WindowState.Shown shown => shown.Asked,
+		_ => null,
+	};
+
+	/// <summary>
 	/// A window just opened: connecting, its <c>Ask</c> under way, its route a restored window's or none.
 	/// </summary>
 	public static WindowMachine Opened(string? route = null) => new(new WindowState.Connecting(), false, Known(route));
@@ -115,6 +130,7 @@ public sealed record WindowMachine(WindowState State, bool Recovered, string? Ro
 	public (WindowMachine Next, IReadOnlyList<WindowEffect> Effects) Take(WindowEvent @event)
 	{
 		var (next, effects) = Transition(@event);
+		next = next with { LatestHello = LatestHelloAfter(@event, next.State) };
 		// The 8 s timer runs while the window stays in `Loading`: a new document there keeps what it found.
 		if (next.State is WindowState.Loading { Slow: false } loading && State is WindowState.Loading { Slow: true })
 			next = next with { State = loading with { Slow = true } };
@@ -122,13 +138,31 @@ public sealed record WindowMachine(WindowState State, bool Recovered, string? Ro
 		return (next, effects);
 	}
 
+	/// <summary>
+	/// <see cref="LatestHello"/> after <paramref name="event"/>, which leaves the window in <paramref name="state"/>: a
+	/// <c>hello</c> said to a page sets it (a retry's under the fallback too), the page leaving clears it (also the
+	/// browser's end, this app's own: the next web view's bridge numbers anew), and it is kept only while a page may be
+	/// there.
+	/// </summary>
+	long? LatestHelloAfter(WindowEvent @event, WindowState state) => (@event, state) switch
+	{
+		(WindowEvent.Said said, WindowState.Loading or WindowState.Shown or WindowState.Fallback) => said.Number,
+		(WindowEvent.Bye or WindowEvent.ForeignHello or WindowEvent.Committed or WindowEvent.Crashed
+			or WindowEvent.BrowserGone, _) => null,
+		(_, WindowState.Loading or WindowState.Shown or WindowState.Fallback) => LatestHello,
+		_ => null,
+	};
+
 	(WindowMachine, IReadOnlyList<WindowEffect>) Transition(WindowEvent @event) => @event switch
 	{
 		// One sign-in at a time: a sign-in under way goes on.
 		WindowEvent.SignInStarted started => State.SigningIn ? Unchanged : SignIn(started.Route),
 		WindowEvent.Connected or WindowEvent.NoPi or WindowEvent.Waited or WindowEvent.Checked
 			or WindowEvent.Redeemed => SigningIn(@event),
-		WindowEvent.SignedOut => SignedOut(),
+		// Told by number, as `ready`: one answering an older `hello` is a document before's.
+		WindowEvent.SignedOut signedOut => LatestHello is { } latest && signedOut.Sequence >= latest
+			? SignedOut()
+			: Unchanged,
 		WindowEvent.Measured => State is WindowState.Measuring measuring
 			? MeasuredAt(measuring)
 			: Unchanged,
@@ -1011,8 +1045,11 @@ public abstract record WindowEvent
 	/// <summary>A script the app sent at or after its latest <c>hello</c> failed.</summary>
 	public sealed record ScriptFailed : WindowEvent;
 
-	/// <summary>The page's bridge said <c>signedOut</c>: the page holds no sign-in.</summary>
-	public sealed record SignedOut : WindowEvent;
+	/// <summary>
+	/// The page's bridge said <c>signedOut</c>, numbered <paramref name="Sequence"/> as the <c>hello</c> it answers: the
+	/// page holds no sign-in.
+	/// </summary>
+	public sealed record SignedOut(long Sequence) : WindowEvent;
 
 	/// <summary>The 8 s passed in loading.</summary>
 	public sealed record Slow : WindowEvent;

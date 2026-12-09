@@ -2,8 +2,8 @@
 // the ones after it (the address's view, Opens with, its kind's own views, the all-workspace views offered on its kind,
 // those offered on every kind, Settings); an asked id counts only where it is offered (a view offered on other kinds
 // is not); inside a host a view that never nests is skipped at every step. A thing: asked, Opens with, its kind's
-// first, its interface's first, Settings. A person or group: asked, the first, else none. The View menu's list: each
-// id once, in the order's order.
+// first, its interface's first, Settings. A person or group: asked, the first, else none. The view choices (Opens
+// with's list): each id once, in the order's order.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -11,7 +11,14 @@ import type { KindName } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
 import "@earendil-works/p4/v1";
 import type { HostedThingProps } from "../thing-page.ts";
-import { orderParty, orderThing, orderWorkspace, type WorkspaceFacts, workspaceChoices } from "../view-order.ts";
+import {
+	openedView,
+	orderParty,
+	orderThing,
+	orderWorkspace,
+	type WorkspaceFacts,
+	workspaceChoices,
+} from "../view-order.ts";
 import {
 	type HostedEntry,
 	type PersonEntry,
@@ -85,6 +92,18 @@ describe("the order of a workspace at the page level", () => {
 	});
 });
 
+describe("a workspace opening with an app", () => {
+	it("chooses no view of its own: the order falls back as with none chosen", () => {
+		const app = openedView({ kind: "app", app: ids.view("test.app") });
+		assert.equal(app, null);
+		assert.equal(openedView({ kind: "view", view: ids.view("test.solo") }), "test.solo");
+		assert.deepEqual(
+			picked(orderWorkspace(facts({ opensWith: app }), "page")),
+			picked(orderWorkspace(facts(), "page")),
+		);
+	});
+});
+
 describe("the order inside a host", () => {
 	it("skips a view that never nests at every step", () => {
 		const admin = facts({ asked: "test.solo", opensWith: "test.solo", own: [ADMIN, OWN] });
@@ -93,7 +112,7 @@ describe("the order inside a host", () => {
 	});
 });
 
-describe("the View menu's list", () => {
+describe("the view choices", () => {
 	it("offers its kind's own views, those offered on its kind, those on every kind, each id once", () => {
 		const offered = workspaceChoices(facts({ own: [OWN, WIDE] }), "page");
 		assert.deepEqual(
@@ -108,7 +127,7 @@ describe("the View menu's list", () => {
 });
 
 describe("the order of a thing", () => {
-	const own = entry<HostedThingProps>("@earendil-works/p4-notes.notes");
+	const own = entry<HostedThingProps>("pi.notes.notes");
 	const other = entry<HostedThingProps>("notes.full");
 	const shared = entry<HostedThingProps>("machines.status");
 
@@ -116,10 +135,7 @@ describe("the order of a thing", () => {
 		const thing = { asked: "machines.status", opensWith: "notes.full", own: [own, other], shared: [shared] };
 		assert.equal(picked(orderThing(thing)), "machines.status");
 		assert.equal(picked(orderThing({ ...thing, asked: undefined })), "notes.full");
-		assert.equal(
-			picked(orderThing({ ...thing, asked: undefined, opensWith: null })),
-			"@earendil-works/p4-notes.notes",
-		);
+		assert.equal(picked(orderThing({ ...thing, asked: undefined, opensWith: null })), "pi.notes.notes");
 		assert.equal(
 			picked(orderThing({ asked: undefined, opensWith: null, own: [], shared: [shared] })),
 			"machines.status",

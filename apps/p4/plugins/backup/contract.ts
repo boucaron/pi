@@ -13,6 +13,7 @@
 // starts another upload. Data only: every facet imports it, and `/v1` promises `BackupKind`.
 
 import {
+	arr,
 	type Brand,
 	bool,
 	bytes,
@@ -39,15 +40,15 @@ import { messages } from "./messages.ts";
 import { backupPlugin } from "./plugin.ts";
 
 /** A backup target's own id: made when the owner chooses a target of another place (`store.ts`'s `setTarget`). */
-export type BackupTargetId = Brand<string, "@earendil-works/p4-backup.target">;
+export type BackupTargetId = Brand<string, "pi.backup.target">;
 export const BackupTargetId = str<BackupTargetId>();
 
 /** A Pi server's device id, as its backup slots name it: made once per installation (`device.ts`). */
-export type DeviceId = Brand<string, "@earendil-works/p4-backup.device">;
+export type DeviceId = Brand<string, "pi.backup.device">;
 export const DeviceId = str<DeviceId>();
 
 /** An upload's id, a slot's body under way: made by `begin` (`uploads.ts`). */
-export type UploadId = Brand<string, "@earendil-works/p4-backup.upload">;
+export type UploadId = Brand<string, "pi.backup.upload">;
 export const UploadId = str<UploadId>();
 
 /**
@@ -130,17 +131,15 @@ export const ChosenTarget = obj({ target: BackupTargetId, type: str(), settings:
 export type ChosenTarget = Static<typeof ChosenTarget>;
 
 /**
- * The backup, the one thing of its kind in Pi (made by the plugin, fixed there: nobody deletes, moves or links it
- * elsewhere): the overview and choices of the Pi's backup. Whether the Pi is backed up (every session and the server's
- * own store: whole or not at all), where backups go (`null` until chosen), the server store's status (`null` until it
- * first reports), and how many sessions are in each state. Manage gives all of it, to people only, and nobody by
- * default: nobody but the owner holds it (the owner gets every people tick) until the owner gives it in Who may. The
- * data is the plugin's, Pi-wide, not the thing's.
+ * The backup, the one thing of its kind in Pi (made by the plugin, fixed there: nobody deletes or moves it): the
+ * overview and choices of the Pi's backup. Whether the Pi is backed up (every session and the server's own store: whole
+ * or not at all), where backups go (`null` until chosen), the server store's status (`null` until it first reports),
+ * and how many sessions are in each state. Manage gives all of it, to people only, at Admin: the owner holds it (their
+ * Admin row at Pi) until they give someone Admin on it in Share. The data is the plugin's, Pi-wide, not the thing's.
  */
 export const BackupKind = backupPlugin.thing("backup", {
 	version: 1,
-	makers: "plugin",
-	one: { name: "Backup", input: {} },
+	seed: { name: "Backup", input: {} },
 	input: obj({}),
 	state: {
 		enabled: bool(),
@@ -156,12 +155,22 @@ export const BackupKind = backupPlugin.thing("backup", {
 		 * once: one that does not open now is refused with why (the folder not there, the machine not reachable).
 		 */
 		setTarget: method(union([TargetChoice, nul()])),
+		/** Whether this Pi is new: no session anywhere. Only a new Pi is restored. */
+		isNew: method(obj({}), bool()),
+		/** The Pis' backups in the target `choice` (a folder the owner names), by device: what a restore offers. */
+		backupsIn: method(TargetChoice, arr(str())),
+		/**
+		 * Makes this new Pi device `device`'s Pi from its backup in the target `target`: refused when this Pi is not new,
+		 * when a restore is under way, or when the target holds no backup of that device or does not open. Answered once
+		 * the restore is staged; the server then restarts into it.
+		 */
+		restore: method(obj({ target: TargetChoice, device: str() })),
 	},
 	ticks: {
 		manage: {
 			label: messages.message("tickManage"),
 			for: "people",
-			gives: ["enabled", "target", "server", "counts", "setEnabled", "setTarget"],
+			gives: ["enabled", "target", "server", "counts", "setEnabled", "setTarget", "isNew", "backupsIn", "restore"],
 		},
 	},
 });
@@ -212,7 +221,7 @@ export type Begun = Static<typeof Begun>;
  * A copy's id: a session continued on two Pis diverges, and the one finding the target's history is not its own uploads
  * its whole store as a copy, under the name `<session>.<copy>` (`copyName`), like a conflicted copy.
  */
-export type CopyId = Brand<string, "@earendil-works/p4-backup.copy">;
+export type CopyId = Brand<string, "pi.backup.copy">;
 export const CopyId = str<CopyId>({ pattern: "^[0-9a-f]{8}$" });
 
 /** Where a copy came from, as the target keeps it in the copy's metadata. */

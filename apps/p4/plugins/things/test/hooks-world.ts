@@ -1,7 +1,7 @@
 // The page hooks' browser tests' world (`thing-page.test.ts`, `names.test.ts`, `texts.test.ts`, `contract.web.test.ts`,
 // `test/web.test.ts`, the notes rows in `plugins/notes/test/notes-view.test.ts`): a test server with the hooks probe
-// (`test/plugins/hooks-probe/`), the chrome left out; a workspace Team right below Pi with the page's person, Anna, put
-// in, and Secret beside it, which she is not in; the things the cases make there are the real store's, which the
+// (`test/plugins/hooks-probe/`), the chrome left out; a workspace Team right below Pi where the page's person, Anna, is
+// an Editor, and Secret beside it, where she has no role; the things the cases make there are the real store's, which the
 // World serves (`Locate` for `ThingPart`: where Anna sees a thing, its kind). It records every frame the page's links
 // send, from the first document on, with `page-world.ts`'s recorder, whose gate holds back the frames from the first
 // one naming a text until the test lets them go (`gate`, `release`): a hold so held stays loading on the page for as
@@ -15,6 +15,8 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type PersonId,
 	type Reference,
+	type Role,
+	type Rung,
 	type Source,
 	type ThingId,
 	type WorkspaceId,
@@ -22,6 +24,7 @@ import {
 import { ServerRuntime, SignIns } from "@earendil-works/p4/v1/server";
 import { DESKTOP, ids, type OpenedPage, openPage, type Viewport } from "@earendil-works/p4/v1/testing";
 import { BellKind } from "../../../test/plugins/hooks-probe/contract.ts";
+import { Place } from "../../../test/plugins/places/contract.ts";
 import { eventually } from "../../../test/until.ts";
 import { ThingsStore } from "../contract.server.ts";
 import { NO_PARENT } from "../tables.ts";
@@ -38,7 +41,7 @@ import {
 } from "./page-world.ts";
 
 /** Who writes the world's rows. */
-export const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+export const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** One of the page's long timers as the test's scheduler keeps it: its delay, and whether armed, cleared or fired. */
 export type LongTimer = { readonly id: number; readonly ms: number; readonly state: "armed" | "cleared" | "fired" };
@@ -53,10 +56,13 @@ export type HooksWorld = {
 	readonly anna: PersonId;
 	/** Runs `write` with the things store, as the server. */
 	store<T>(write: (store: Reference<typeof ThingsStore>, ctx: Context) => Promise<T>): Promise<T>;
-	/** Makes a bell named `name` in `workspace` (Team by default); Anna is given the ticks `ticks` on it in Team. */
-	bell(options?: { readonly workspace?: WorkspaceId; readonly ticks?: readonly string[] }): Promise<string>;
-	/** Gives (or with `gives` false withholds) Anna tick `tick` on `thing` in Team. */
-	tick(thing: ThingId, tick: string, gives?: boolean): Promise<void>;
+	/**
+	 * Makes a bell in `workspace` (Team by default); in Team Anna gets a row on it, `role` (Viewer by default: neither
+	 * tick; Participant: Pull; Editor: Hear and Pull).
+	 */
+	bell(options?: { readonly workspace?: WorkspaceId; readonly role?: Rung }): Promise<string>;
+	/** Sets Anna's row on `thing` in Team to `role` (`none` included). */
+	role(thing: ThingId, role: Role): Promise<void>;
 	/** Opens the probe `probe` with its params. */
 	probe(probe: string, params?: Readonly<Record<string, string>>): Promise<void>;
 	/** Waits until `selector` matches. */
@@ -130,7 +136,7 @@ export async function hooksWorld(
 	let secret = "";
 	const page = await openPage(
 		{
-			plugins: ["test/plugins/hooks-probe", ...(options.plugins ?? [])],
+			plugins: ["test/plugins/hooks-probe", "test/plugins/places", ...(options.plugins ?? [])],
 			leaveOut: ["chrome", "home", ...(options.leaveOut ?? [])],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,
@@ -141,7 +147,7 @@ export async function hooksWorld(
 					const make = (name: string) =>
 						store.makeWorkspace(
 							{
-								kind: ids.kind("@earendil-works/p4-things.plain"),
+								kind: Place.name,
 								workspace: ids.workspace(pi),
 								name,
 								input: {},
@@ -152,8 +158,14 @@ export async function hooksWorld(
 					team = await make("Team");
 					secret = await make("Secret");
 					const id = await store.createPerson({ name: "Anna", madeBy: BY }, ctx);
-					await store.putParty(
-						{ workspace: ids.workspace(team), party: { kind: "person", person: id }, source: BY },
+					await store.setRole(
+						{
+							workspace: ids.workspace(team),
+							party: { kind: "person", person: id },
+							role: "editor",
+							source: BY,
+							by: BY,
+						},
 						ctx,
 					);
 					return { kind: "person", person: id, name: "Anna" } as const;
@@ -165,14 +177,16 @@ export async function hooksWorld(
 	const anna = page.as.person;
 	const store: HooksWorld["store"] = (write) =>
 		page.server.host.root(async (ctx) => write(await ctx.get(ThingsStore, {}), ctx), context);
-	const tick: HooksWorld["tick"] = async (thing, name, gives = true) => {
+	const role: HooksWorld["role"] = async (thing, role) => {
 		await store((s, ctx) =>
-			s.setTicks(
+			s.setRole(
 				{
+					workspace: ids.workspace(team),
+					thing,
+					party: { kind: "person", person: anna },
+					role,
 					source: BY,
-					ticks: [
-						{ workspace: ids.workspace(team), thing, party: { kind: "person", person: anna }, tick: name, gives },
-					],
+					by: BY,
 				},
 				ctx,
 			),
@@ -186,12 +200,12 @@ export async function hooksWorld(
 		secret,
 		anna,
 		store,
-		tick,
-		bell: async ({ workspace = team, ticks = [] } = {}) => {
+		role,
+		bell: async ({ workspace = team, role: rung = "viewer" } = {}) => {
 			const thing = await store((s, ctx) =>
 				s.make({ kind: BellKind.name, name: "Bell", workspace: ids.workspace(workspace), input: {}, by: BY }, ctx),
 			);
-			for (const name of ticks) await tick(thing, name);
+			if (workspace === team) await role(thing, rung);
 			return thing;
 		},
 		probe: (probe, params = {}) => page.open(`/w/${team}?${new URLSearchParams({ probe, ...params }).toString()}`),

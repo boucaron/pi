@@ -21,24 +21,25 @@ import { Things } from "@earendil-works/p4/v1/server";
 import { ids, owner, person, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../plugins/things/contract.server.ts";
 import { Me } from "../plugins/things/me.ts";
+import { Place } from "./plugins/places/contract.ts";
 import { within } from "./until.ts";
 
 let t: TestServer;
 let pi: WorkspaceId;
 
 beforeEach(async () => {
-	t = await testServer({}, context);
+	t = await testServer({ plugins: ["test/plugins/places"] }, context);
 	pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
 });
 
 afterEach(() => t.close(context));
 
-/** A Coding workspace in Pi, made as the server. */
+/** A workspace in Pi, made as the server. */
 function workspaceInPi(name: string): Promise<WorkspaceId> {
 	return t.host.root(async (ctx) => {
 		const things = await ctx.get(Things, {});
 		const args = {
-			kind: ids.kind("@earendil-works/p4-coding.coding"),
+			kind: Place.name,
 			workspace: pi,
 			name,
 			input: {},
@@ -86,12 +87,13 @@ describe("person", () => {
 		const leo = await person(t, { name: "Leo", in: [ids.workspace(team), ids.workspace(other)] }, context);
 		const store = await t.host.get(ThingsStore, {}, context);
 		const party = { kind: "person", person: leo.person } as const;
-		const members = await store.workspaceMembers.where.page({ partyKey: partyKey(party) }, 3, context);
-		const byHand = (workspace: string) => ({ workspace, party, source: { kind: "manual" } });
+		const rows = await store.roles.ofParty.page({ partyKey: partyKey(party) }, 3, context);
 		assert.deepEqual(
-			[...members.items].sort((a, b) => (a.workspace < b.workspace ? -1 : 1)),
-			[byHand(team), byHand(other)].sort((a, b) => (a.workspace < b.workspace ? -1 : 1)),
-			"a person is put into each workspace of `in` by hand",
+			rows.items.map(({ at, role, source }) => ({ at, role, source })).sort((a, b) => (a.at < b.at ? -1 : 1)),
+			[team, other]
+				.map((at) => ({ at, role: "editor", source: { kind: "manual" } }))
+				.sort((a, b) => (a.at < b.at ? -1 : 1)),
+			"a person is given Editor in each workspace `in` names, by hand",
 		);
 		const client = await t.client(leo, context);
 		for (const workspace of [team, other]) {

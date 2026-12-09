@@ -22,12 +22,12 @@ import { callerKeyOf, type Source } from "../contract.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer } from "../thing-server.ts";
 import { TreeWrites } from "../tree.ts";
-import { Board, LEAF, TestLeaf } from "./kinds.ts";
+import { Board, LEAF, TestArea, TestLeaf } from "./kinds.ts";
 import { THINGS, type World, world } from "./world.ts";
 
 const testNames = plugin("test");
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** A tick label (no catalog needed here). */
 const label = (key: string) => ({ namespace: "test", key, params: [] });
@@ -47,7 +47,7 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 /** A workspace of workspace kind `kind` under `parent`. */
-const space = (parent: WorkspaceId, name: string, kind = "@earendil-works/p4-things.plain") =>
+const space = (parent: WorkspaceId, name: string, kind: string = TestArea.name) =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 describe("a workspace's removal", () => {
@@ -56,7 +56,10 @@ describe("a workspace's removal", () => {
 		const team = await space(pi, "Team");
 		const inner = await space(team, "Inner");
 		const s1 = await space(inner, "s1", TestLeaf.name);
-		await store.putParty({ workspace: team, party: { kind: "person", person: ada }, source: BY }, context);
+		await store.setRole(
+			{ workspace: team, party: { kind: "person", person: ada }, role: "editor", source: BY, by: BY },
+			context,
+		);
 		const thing = await store.make({ kind: Board.name, name: "b", workspace: inner, input: {}, by: BY }, context);
 		const gives = await w.host.get(
 			Gives,
@@ -72,7 +75,7 @@ describe("a workspace's removal", () => {
 			(left) => left.length === 1 && left[0] === pi,
 		);
 		await eventually(
-			() => w.runs("@earendil-works/p4-things.remove"),
+			() => w.runs("pi.things.remove"),
 			(count) => count === 0,
 		);
 		assert.ok(!w.rows("things").some((row) => row.thing === thing));
@@ -95,7 +98,7 @@ describe("a workspace's removal", () => {
 			(gone) => gone.includes(s1),
 		);
 		await eventually(
-			() => w.runs("@earendil-works/p4-things.gone"),
+			() => w.runs("pi.things.gone"),
 			(count) => count === 0,
 		);
 	});
@@ -124,7 +127,7 @@ describe("a workspace's removal", () => {
 		const team = await space(pi, "Team");
 		await store.removeWorkspace({ workspace: team }, context);
 		await eventually(
-			() => w.runs("@earendil-works/p4-things.gone"),
+			() => w.runs("pi.things.gone"),
 			(count) => count === 0,
 		);
 		await w.reload("test-later", context, later);
@@ -171,7 +174,7 @@ describe("a workspace's removal", () => {
 			await until(hooks, (now) => now.get(Second.name)?.value !== old, context);
 			release.resolve();
 			await eventually(
-				() => w.runs("@earendil-works/p4-things.gone"),
+				() => w.runs("pi.things.gone"),
 				(count) => count === 0,
 			);
 			assert.deepEqual(told, ["new"]);

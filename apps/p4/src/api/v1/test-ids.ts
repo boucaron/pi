@@ -1,7 +1,7 @@
 // A test's typed ids (`/v1/testing`): the one place a test makes an id, key-free brand or time from a literal
 // (`ids.workspace("w1")`), so a test's ids are as typed as the code's. Types only: each returns its argument.
 
-import type { Contract } from "@earendil-works/chord";
+import type { Brand, Contract } from "@earendil-works/chord";
 import type { EntryId } from "@earendil-works/pi-durable";
 import type { ConversationKey } from "../../../plugins/harness/contract.ts";
 import type { ModelId } from "../../../plugins/providers/contract.ts";
@@ -13,10 +13,10 @@ import type {
 	KindName,
 	PersonId,
 	PluginName,
+	PluginPath,
 	SessionId,
 	SignInId,
 	ThingId,
-	ViewId,
 	WorkspaceId,
 } from "./ids.ts";
 
@@ -47,16 +47,18 @@ export const ids = {
 	epochMs: (ms: number) => ms as EpochMs,
 	/** A full folder path on a machine. */
 	folder: (path: string) => path as FolderPath,
-	/** A view's or an app's id. */
-	view: (id: string) => id as ViewId,
+	/** A view's or an app's id, its text kept in the type (as `plugin(...).view` keeps it). */
+	view: <const S extends string>(id: S) => id as Brand<S, "view">,
 	/** A conversation's key (Durable's conversation id as decimal text, `"1"` the main one). */
 	conversation: (key: string) => key as ConversationKey,
 	/** A transcript entry's id (Durable's `EntryId`). */
 	entry: (id: number) => id as EntryId,
 	/** A model's id within its model provider (pi-ai's `Model.id`). */
 	model: (id: string) => id as ModelId,
-	/** A plugin's name (a test plugin's, a fixture's). */
+	/** A plugin's name as it declares it (a test plugin's, a fixture's). */
 	plugin: (name: string) => name as PluginName,
+	/** Chord's name of a plugin, its folder's path in its root (a test plugin's, a fixture's). */
+	pluginPath: (path: string) => path as PluginPath,
 	/** A sign-in's id (another authenticator's, a fixture's). */
 	signIn: (id: string) => id as SignInId,
 } as const;

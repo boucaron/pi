@@ -1,6 +1,7 @@
 // The harness plugin as a whole (`worker.ts` and the core it loads; target §6): the core names no kind. It knows
 // extensions, parts and their fields only: none of its sources says a kind's name (every kind the plugins on this
-// checkout define) or imports another plugin's code, so a kind comes and goes without a change here.
+// checkout define) or imports another plugin's code, so a kind comes and goes without a change here. It knows one
+// convention: an MCP server's namespace (`mcp__<server>`, names.md), the one a tool in a namespace of its own takes.
 
 import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
@@ -12,8 +13,8 @@ import { fileURLToPath } from "node:url";
 const PLUGINS = fileURLToPath(new URL("../../", import.meta.url));
 const HARNESS = join(PLUGINS, "harness");
 
-/** What the core may import: the API, Durable's types, and its own files. */
-const ALLOWED = /^(@earendil-works\/p4\/v1(\/worker)?|@earendil-works\/pi-durable|\.\/[a-z-]+(\.worker)?\.ts)$/;
+/** What the core may import: the API, Durable's types (its environment's too), and its own files. */
+const ALLOWED = /^(@earendil-works\/p4\/v1(\/worker)?|@earendil-works\/pi-durable(\/env)?|\.\/[a-z-]+(\.worker)?\.ts)$/;
 
 /** The source files of `dir` (its `test/` folder left out), with their text. */
 async function sources(dir: string): Promise<{ path: string; text: string }[]> {
@@ -28,7 +29,7 @@ async function sources(dir: string): Promise<{ path: string; text: string }[]> {
 
 describe("the harness core", () => {
 	it("names no kind and imports no other plugin", async () => {
-		// A kind is `<package>.<short>`: its plugin's maker (`plugin("<package>")` in its plugin.ts) and the short name
+		// A kind is `<plugin>.<short>`: its plugin's maker (`plugin("<name>")` in its plugin.ts) and the short name
 		// its `thing`, `interface` or `workspace` call gives.
 		const files = await sources(PLUGINS);
 		const packages = new Map<string, string>();
@@ -43,7 +44,7 @@ describe("the harness core", () => {
 			for (const [, short] of text.matchAll(/\b\w+Plugin\.(?:thing|interface|workspace)(?:<[^>]*>)?\(\s*"([^"]+)"/g))
 				kinds.add(`${pkg}.${short}`);
 		}
-		assert.ok(kinds.has("@earendil-works/p4-notes.notes"), "the scan finds the plugins' kinds");
+		assert.ok(kinds.has("pi.notes.notes"), "the scan finds the plugins' kinds");
 		for (const { path, text } of await sources(HARNESS)) {
 			for (const kind of kinds) assert.ok(!text.includes(`"${kind}"`), `${path} names the kind ${kind}`);
 			for (const [, from] of text.matchAll(/^import[^;]*?from "([^"]+)";/gms)) {

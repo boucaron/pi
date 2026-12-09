@@ -9,10 +9,10 @@ const B = "plugins/backup";
 /** The mutations, one per rule the design names. */
 const MUTATIONS: readonly Mutation[] = [
 	{
-		rule: "ERNDL-1537: backup's device id is named @earendil-works/p4-backup.device, never another plugin's brand",
+		rule: "ERNDL-1537: backup's device id is named pi.backup.device, never another plugin's brand",
 		file: `${B}/contract.ts`,
-		find: 'export type DeviceId = Brand<string, "@earendil-works/p4-backup.device">;',
-		replace: 'export type DeviceId = Brand<string, "@earendil-works/p4-providers.device">;',
+		find: 'export type DeviceId = Brand<string, "pi.backup.device">;',
+		replace: 'export type DeviceId = Brand<string, "pi.providers.device">;',
 		tests: [`${B}/test/ids.test.ts`],
 		types: true,
 	},
@@ -55,6 +55,64 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "if (false) {",
 		tests: [`${B}/test/store.test.ts`],
 		fails: "refused: noSession",
+	},
+	{
+		rule: "ERNDL-1160: a Pi is new until it has a session",
+		file: `${B}/onboarding.ts`,
+		find: "isNew: async (_args, ctx) => !(await used(things, ctx)),",
+		replace: "isNew: async (_args, ctx) => await used(things, ctx),",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "a fresh Pi is new",
+	},
+	{
+		rule: "a workspace of another kind leaves a Pi new: only a session makes it used",
+		file: `${B}/onboarding.ts`,
+		find: "return things.hasWorkspaceOfKind({ kind: SessionWorkspace.name }, context);",
+		replace:
+			'return Promise.all([SessionWorkspace.name, "test.area" as never].map((kind) => ' +
+			"things.hasWorkspaceOfKind({ kind }, context))).then((found) => found.some(Boolean));",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "only a session makes it used",
+	},
+	{
+		rule: "ERNDL-1160: a restore is refused on a Pi that is not new",
+		file: `${B}/onboarding.ts`,
+		find: "if (await used(things, ctx)) {",
+		replace: "if (false) {",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "ERNDL-1160: a restore is refused while one is under way or staged",
+		file: `${B}/onboarding.ts`,
+		find: "if (restoring) {",
+		replace: "if (false) {",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "ERNDL-1160: a refused restore leaves the way open for the next",
+		file: `${B}/onboarding.ts`,
+		find: "\t\t\t\t\trestoring = false;\n",
+		replace: "",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "a restore is under way or done",
+	},
+	{
+		rule: "ERNDL-1160: a restore marks what it staged complete",
+		file: `${B}/onboarding.ts`,
+		find: "await completeStaged(dataDir);",
+		replace: "",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "the staged Pi is marked complete",
+	},
+	{
+		rule: "ERNDL-1160: a restore restarts the server once staged",
+		file: `${B}/onboarding.ts`,
+		find: "setTimeout(() => runtime.value.restart(), RESTART_AFTER_MS);",
+		replace: "",
+		tests: [`${B}/test/onboarding.test.ts`],
+		fails: "eventually: 0 did not pass",
 	},
 ];
 

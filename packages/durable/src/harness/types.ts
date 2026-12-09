@@ -104,7 +104,7 @@ export type SubmissionDraft = {
 			 * take back, such as another agent's message. `Submission.abort()` withdraws it either way.
 			 */
 			readonly onAbort?: "withdraw" | "keep";
-			/** Place the input as this entry; default `pi.user` without data. The kind must not start with `pi.`. */
+			/** Place the input as this entry; default `pi.user` without data. `pi.` kinds are reserved for pi core. */
 			readonly entry?: InputEntry;
 	  }
 	| {
@@ -427,6 +427,11 @@ export type ToolRegistration<
 	TDetails extends JsonValue = JsonValue,
 	C extends JsonValue = JsonValue,
 > = Tool<TParameters> & {
+	/**
+	 * The tool's own code-mode namespace, over its extension's: an extension whose tools fall into several namespaces
+	 * (one per MCP server) declares each with its tools.
+	 */
+	readonly namespace?: ToolNamespace;
 	/** Whether an interrupted execution may rerun on recovery. Default `unsafe`. */
 	readonly replay?: "safe" | "unsafe";
 	/** Default: the settings' `toolExecution`. One sequential call makes its whole round sequential. */

@@ -1,12 +1,11 @@
-// Server code that sets a place up: a plain workspace below Pi for a person, with a notebook, and a session in a
-// workspace with a model chosen. Trusted: it checks no caller (the things layer checks the makes).
+// Server code that sets a place up: a team (the team recipe's workspace kind) below Pi for a person, with a notebook,
+// and a session in a workspace with a model chosen. Trusted: it checks no caller (the things layer checks the makes).
 import {
 	type Context,
 	type ModelChoice,
 	type NotebookId,
 	NotesKind,
 	type PersonId,
-	Plain,
 	type Reference,
 	type SessionId,
 	SessionWorkspace,
@@ -14,22 +13,21 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { makeThing, makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
+import { Team } from "../rc-team/contract.ts";
 
-/** Makes "Home" below Pi for person `owner`, with the notebook "Groceries" the agents may only read; their ids. */
+/** Makes "Home" below Pi for person `owner`, with the notebook "Groceries"; their ids. */
 export async function setUpHome(
 	things: Reference<typeof Things>,
 	owner: PersonId,
 	ctx: Context,
 ): Promise<{ readonly home: WorkspaceId; readonly notebook: NotebookId }> {
 	const pi = await things.pi({}, ctx);
-	const by = { kind: "person", person: owner } as const; // made for them: put in, with every workspace tick
-	const { workspace: home } = await makeWorkspace(things, Plain, { workspace: pi, name: "Home", input: {}, by }, ctx);
-	// The agents read it until someone gives them Write: their default Write left out of this link.
-	const without = { agents: ["write"] };
+	const by = { kind: "person", person: owner } as const; // made for them: their maker's row makes them its Admin
+	const { workspace: home } = await makeWorkspace(things, Team, { workspace: pi, name: "Home", input: {}, by }, ctx);
 	const { thing: notebook } = await makeThing(
 		things,
 		NotesKind,
-		{ workspace: home, name: "Groceries", input: {}, by, without },
+		{ workspace: home, name: "Groceries", input: {}, by },
 		ctx,
 	);
 	return { home, notebook };

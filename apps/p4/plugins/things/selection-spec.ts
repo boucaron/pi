@@ -154,7 +154,7 @@ export type ViewSpec = Static<typeof ViewSpec>;
 /** What a view says besides its viewer and workspace: a registered spec, or one the things layer builds. */
 export type ViewShape = Omit<ViewSpec, "viewer" | "under">;
 
-/** A Selection as a plugin registers it and a page names it: its name (`<package>.<selection>`) and its spec. */
+/** A Selection as a plugin registers it and a page names it: its name (`<plugin>.<selection>`) and its spec. */
 export type Selection = { readonly name: string; readonly spec: SelectionSpec };
 
 /** Which kinds a Selection selects: these kinds (tokens), the kinds implementing an interface, or every kind. */
@@ -169,7 +169,7 @@ export type SelectionKinds =
 export type SelectionDefinition = Omit<SelectionSpec, "rows"> & { readonly kinds: SelectionKinds };
 
 /**
- * Defines Selection `name` (`<package>.<selection>`, made by `plugin(...).selection`): its spec's data from
+ * Defines Selection `name` (`<plugin>.<selection>`, made by `plugin(...).selection`): its spec's data from
  * `definition`'s tokens, checked here against its schema (it is code, so a wrong one is the plugin's bug, thrown at
  * load) and the sort rule the schema can't state. What the World checks when a view opens (a mark nobody declares, a
  * summary field a selected kind lacks) depends on what is installed then.
@@ -249,9 +249,9 @@ export function sortRefusal(sort: readonly Sort[]): string | undefined {
 }
 
 /**
- * A row as a Selection shows it, for any kind: the one row shape (`row`: a line's workspace id, a link's `LinkKey`; its
- * kind, name, facts, summary (`null`: none, or not migrated yet) and every mark the viewer has on it, by name), where
- * it is (`parent`: a workspace's parent, a thing's link), and its place in the order (`SelectionRowOrder`): `g` its
+ * A row as a Selection shows it, for any kind: the one row shape (`row`: a line's workspace id or a thing's; its kind,
+ * name, facts, summary (`null`: none, or not migrated yet) and every mark the viewer has on it, by name), where it is
+ * (`parent`: a workspace's parent, the workspace a thing lives in), and its place in the order (`SelectionRowOrder`): `g` its
  * group (its kind, or where it is: the folded names down to it of the workspaces its viewer is present in, an id for
  * one they aren't, so no hidden name leaves the server; `""` ungrouped), each of the two keys as three fields, `m`
  * (true when the row has no value: it sorts last either way), `n` (a number's value, negated for a descending key; 0

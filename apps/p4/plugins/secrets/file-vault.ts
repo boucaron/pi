@@ -1,4 +1,4 @@
-// The native filesystem implementation of the built-in `@earendil-works/p4-secrets.file` kind: key generation, storage,
+// The native filesystem implementation of the built-in `pi.secrets.file` kind: key generation, storage,
 // validation and retrieval. Secret values and ciphertext never enter the file vault. This implementation relies on
 // POSIX filesystem protections; Windows needs equivalent ACL or native key protection.
 
@@ -10,42 +10,35 @@ import type { Context, ThingId } from "@earendil-works/p4/v1";
 import { SECRET_KEY_BYTES, sanitizeVaultError, secretError } from "./vault-backends.ts";
 
 /** The built-in file key custodian, which returns fresh key buffers and keeps no in-memory cache. */
-export class FileVaultCustodian {
+export class FileVaults {
 	readonly #dataDir: () => string;
 
 	constructor(dataDir: () => string) {
 		this.#dataDir = dataDir;
 	}
 
-	/** Supplies the fixed vault's active key and immutable reference for a new encrypted value. */
-	async activeKey(vault: ThingId, _context: Context): Promise<{ keyReference: string; value: Uint8Array }> {
-		return this.#loadKey(vault);
-	}
-
-	/** Supplies the retained key only when its immutable reference matches the fixed vault's key. */
-	async keyByReference(vault: ThingId, keyReference: string, _context: Context): Promise<Uint8Array> {
-		const key = await this.#loadKey(vault);
-		if (key.keyReference === keyReference) return key.value;
-		key.value.fill(0);
-		throw secretError("key_missing");
-	}
-
-	async #loadKey(vault: ThingId) {
+	/** Supplies the vault's one key only if it matches the persisted fingerprint. */
+	async loadKey(vault: ThingId, fingerprint: string, _context: Context): Promise<Uint8Array> {
 		try {
-			return await readKey(fileVaultKeyPath(this.#dataDir(), vault));
+			const key = await readKey(fileVaultKeyPath(this.#dataDir(), vault));
+			if (key.fingerprint === fingerprint) return key.value;
+			key.value.fill(0);
+			throw secretError("key-missing");
 		} catch (error) {
 			throw sanitizeVaultError(error);
 		}
 	}
 }
 
-/** Ensures a new file vault's key is durably stored before the vault thing is committed, to avoid races */
-export async function provisionFileVaultKey(dataDir: string, vault: ThingId): Promise<void> {
+/** Durably provisions a vault's key if absent and returns its fingerprint. */
+export async function provisionFileVaultKey(dataDir: string, vault: ThingId): Promise<string> {
 	try {
 		const path = fileVaultKeyPath(dataDir, vault);
 		await createKey(path);
-		(await readKey(path)).value.fill(0);
+		const { fingerprint, value } = await readKey(path);
+		value.fill(0);
 		await syncDirectory(dirname(dataDir));
+		return fingerprint;
 	} catch (error) {
 		throw sanitizeVaultError(error);
 	}
@@ -64,13 +57,13 @@ const KEY_FILE_BYTES = KEY_FILE_HEADER.length + SECRET_KEY_BYTES;
 
 async function readKey(path: string) {
 	const directory = await openVaultPath(dirname(path), constants.O_DIRECTORY);
-	if (directory === undefined) throw secretError("key_missing");
+	if (directory === undefined) throw secretError("key-missing");
 	const keyFile = Buffer.alloc(KEY_FILE_BYTES + 1);
 	try {
 		try {
 			const directoryInfo = await directory.stat();
 			if (directoryInfo.uid !== process.getuid?.() || (directoryInfo.mode & 0o7777) !== 0o700) {
-				throw secretError("access_denied");
+				throw secretError("access-denied");
 			}
 			await readKeyFile(path, directoryInfo, keyFile);
 		} finally {
@@ -78,7 +71,7 @@ async function readKey(path: string) {
 		}
 		const keyBytes = keyFile.subarray(KEY_FILE_HEADER.length, KEY_FILE_BYTES);
 		return {
-			keyReference: createHash("sha256").update(keyBytes).digest("hex"),
+			fingerprint: createHash("sha256").update(keyBytes).digest("hex"),
 			value: Uint8Array.from(keyBytes),
 		};
 	} finally {
@@ -89,18 +82,18 @@ async function readKey(path: string) {
 async function readKeyFile(path: string, openedDirectory: Stats, keyFile: Buffer): Promise<void> {
 	// O_NONBLOCK lets the type check reject a FIFO without waiting for a writer.
 	const file = await openVaultPath(path, constants.O_NONBLOCK);
-	if (file === undefined) throw secretError("key_missing");
+	if (file === undefined) throw secretError("key-missing");
 	try {
 		// Node has no descriptor-relative open. Check that the path still names the private directory we opened.
 		const currentDirectory = await vaultPathInfo(dirname(path));
-		if (currentDirectory === undefined) throw secretError("key_missing");
+		if (currentDirectory === undefined) throw secretError("key-missing");
 		if (
 			currentDirectory.dev !== openedDirectory.dev ||
 			currentDirectory.ino !== openedDirectory.ino ||
 			currentDirectory.uid !== openedDirectory.uid ||
 			currentDirectory.mode !== openedDirectory.mode
 		) {
-			throw secretError("access_denied");
+			throw secretError("access-denied");
 		}
 		const keyFileInfo = await file.stat();
 		const keyFileMode = keyFileInfo.mode & 0o7777;
@@ -110,7 +103,7 @@ async function readKeyFile(path: string, openedDirectory: Stats, keyFile: Buffer
 			(keyFileMode !== 0o400 && keyFileMode !== 0o600) ||
 			keyFileInfo.size !== KEY_FILE_BYTES
 		) {
-			throw secretError("access_denied");
+			throw secretError("access-denied");
 		}
 		// The extra byte detects growth between stat and read without allocating for an untrusted file size.
 		let totalBytesRead = 0;
@@ -125,7 +118,7 @@ async function readKeyFile(path: string, openedDirectory: Stats, keyFile: Buffer
 			totalBytesRead += bytesRead;
 		}
 		if (totalBytesRead !== KEY_FILE_BYTES || !keyFile.subarray(0, KEY_FILE_HEADER.length).equals(KEY_FILE_HEADER)) {
-			throw secretError("access_denied");
+			throw secretError("access-denied");
 		}
 	} finally {
 		await file.close();
@@ -142,7 +135,7 @@ async function openVaultPath(path: string, flags: number) {
 			case "EACCES":
 			case "EPERM":
 			case "ENXIO":
-				throw secretError("access_denied");
+				throw secretError("access-denied");
 			default:
 				throw error;
 		}

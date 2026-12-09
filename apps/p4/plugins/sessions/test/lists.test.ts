@@ -31,6 +31,7 @@ import {
 import { ids } from "@earendil-works/p4/v1/testing";
 import { within } from "../../../test/until.ts";
 import { BY } from "../../things/test/kind-server.ts";
+import { TestArea } from "../../things/test/kinds.ts";
 import { OwnAgent, type Report, type RunState } from "../contract.ts";
 import { ActiveSessions, LISTS, Pinned, ProjectSessions } from "./lists-plugin.ts";
 import { asWorker, type SessionsServer, sessionsServer } from "./sessions.ts";
@@ -47,12 +48,9 @@ beforeEach(async () => {
 
 afterEach(() => s.close());
 
-/** A plain workspace named `name` right below `parent`. */
+/** A workspace named `name` right below `parent`. */
 function plain(parent: WorkspaceId, name: string): Promise<WorkspaceId> {
-	return s.n.things.makeWorkspace(
-		{ kind: ids.kind("@earendil-works/p4-things.plain"), workspace: parent, name, input: {}, by: BY },
-		context,
-	);
+	return s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
 }
 
 /** Each session's last report's number. */
@@ -281,11 +279,10 @@ describe("who sees a session's row", () => {
 		const leo = await s.n.person("Leo", team);
 		const shut = await s.session("Shut", {}, project);
 		const hidden = await s.session("Private", { shared: false }, project);
-		// Read and Send withheld from Leo on the shared session's agent thing.
+		// Leo's own None row on the shared session's agent thing.
 		const agent = await s.agentOf(shut);
 		const party = { kind: "person", person: leo.person } as const;
-		await s.n.tick(shut, agent, party, "read", false);
-		await s.n.tick(shut, agent, party, "send", false);
+		await s.n.role(shut, agent, party, "none");
 		await report(shut, { lastMessageAt: 500, answeredAt: 400, run: { kind: "busy" }, busy: 1 });
 		await report(hidden, { lastMessageAt: 600, answeredAt: 600, run: { kind: "busy" }, busy: 1 });
 		// Leo can't hold the agent thing (nothing given him there), yet sees the session's row.
@@ -303,9 +300,9 @@ describe("who sees a session's row", () => {
 		await as(leo, async (ctx) => {
 			const active = await selection(ctx, ActiveSessions, team);
 			assert.deepEqual(rowKeys(await rowsOf(active, (rows) => rows.length === 1, ctx)), [shut]);
-			// The project's people from above hidden: Leo is no longer present there (its own lists deny him now), and its
-			// sessions' rows leave his Selection over the team, live.
-			await s.n.things.setDefaults({ workspace: project, showsPeople: false }, context);
+			// The project made Private: Leo is no longer present there (its own lists deny him now), and its sessions'
+			// rows leave his Selection over the team, live.
+			await s.n.things.setPrivate({ workspace: project, private: true }, context);
 			await rowsOf(active, (rows) => rows.length === 0, ctx, "gone from active");
 		});
 	});
@@ -337,7 +334,7 @@ describe("archived sessions", () => {
 			const active = await selection(ctx, ActiveSessions, team);
 			const here = await selection(ctx, ProjectSessions, project);
 			await rowsOf(active, (rows) => rows.length === 1, ctx, "unread");
-			// The session archived: out of both lists, in its project's archived fold.
+			// The session archived: out of both lists, in the archive list of its project.
 			await s.n.things.setArchived({ parent: project, workspace: notes, archived: true }, context);
 			await rowsOf(active, (rows) => rows.length === 0, ctx, "archived: active");
 			await rowsOf(here, (rows) => rows.length === 0, ctx, "archived: here");

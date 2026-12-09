@@ -4,13 +4,13 @@
 import { plugin } from "@earendil-works/p4/v1";
 import { GaugeV1 } from "./interface.ts";
 
-/** The crate plugin's names (its package, `thing-as-crate`). */
+/** The crate plugin's names (its plugin name, `thing-as-crate`). */
 const cratePlugin = plugin("thing-as-crate");
 
 /** A crate: a gauge at version 1. */
 export const Crate = cratePlugin.thing("crate", {
+	make: { atLeast: "editor" },
 	implements: GaugeV1,
 	version: 1,
-	makers: "anyone",
 	ticks: {},
 });

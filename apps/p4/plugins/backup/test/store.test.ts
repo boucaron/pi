@@ -266,7 +266,7 @@ const opened = {
 
 /** A second target type, always open, to choose a target of another type than the folder. */
 const otherTargetType = {
-	name: "@earendil-works/p4-other-target",
+	name: "pi.other-target",
 	facet: defineFacet((host) =>
 		contribute(host, "other-target", (self) =>
 			self.contribute(BackupTargets, {
@@ -274,6 +274,7 @@ const otherTargetType = {
 				label: { namespace: "other-target", key: "label", params: [] },
 				settings: obj({}),
 				open: async () => opened,
+				complete: async (settings) => settings,
 				samePlace: () => true,
 			}),
 		),

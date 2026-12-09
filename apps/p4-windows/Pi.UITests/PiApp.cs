@@ -1,10 +1,12 @@
-// The app under test, driven as a person would: launched from `PI_APP`, read through UI Automation (FlaUI: the cover's
-// `loading`, and the stand-in page's control, which WebView2 gives UI Automation; what the page shows: StandIn.cs), and
-// moved with real input (SendInput through FlaUI) and Windows' own hit test (WM_NCHITTEST). Points are the client
-// area's DIPs; the test process is per-monitor DPI aware, so what it gets from Windows is physical pixels. Each launch
-// has a WebView2 user data folder of its own (WebView2's own variable, which overrides the app's folder), removed once
-// the app ended: no two launches share a browser, and the developer's own stays as it is (Astra, review round 1). A
-// launch owns its process from the start: one whose window never comes is ended all the same.
+// The app under test, driven as a person would: launched from `PI_APP` (or, installed as a package, from its AUMID),
+// read through UI Automation (FlaUI: the cover's `loading`, and the stand-in page's control, which WebView2 gives UI
+// Automation; what the page shows: StandIn.cs), and moved with real input (SendInput through FlaUI) and Windows' own
+// hit test (WM_NCHITTEST). Points are the client area's DIPs; the test process is per-monitor DPI aware, so what it
+// gets from Windows is physical pixels. Each launch has a WebView2 user data folder of its own (WebView2's own
+// variable, which overrides the app's folder), removed once the app ended: no two launches share a browser, and the
+// developer's own stays as it is (Astra, review round 1); a package launched from its AUMID gets none of the test's
+// environment and uses the app's own folder. A launch owns its process from the start: one whose window never comes is
+// ended all the same.
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -32,7 +34,8 @@ sealed partial class PiApp : IDisposable
 	readonly Application app;
 	readonly UIA3Automation automation;
 	/// <summary>
-	/// The WebView2 user data folder of this launch's own, removed with it; none when the test owns it.
+	/// The WebView2 user data folder of this launch's own, removed with it; none when the test owns it, or for a package
+	/// launched from its AUMID (the app's own folder).
 	/// </summary>
 	readonly string? data;
 
@@ -117,6 +120,12 @@ sealed partial class PiApp : IDisposable
 	/// data folder, removed with it.
 	/// </summary>
 	public static PiApp Attach(Process process, string folder) => new(() => Application.Attach(process), folder, null);
+
+	/// <summary>
+	/// The installed package's app <paramref name="aumid"/>, launched as Start launches it (in its own environment, not
+	/// the test's: its WebView2 data is the app's own); its window found.
+	/// </summary>
+	public static PiApp LaunchPackaged(string aumid) => new(() => Application.LaunchStoreApp(aumid), null, null);
 
 	/// <summary>How the app at <c>PI_APP</c> starts with WebView2's user data in <paramref name="folder"/>.</summary>
 	public static ProcessStartInfo StartInfo(string folder)
@@ -318,6 +327,37 @@ sealed partial class PiApp : IDisposable
 	/// </summary>
 	AutomationElement? FindControl() =>
 		Window.FindFirstDescendant(cf => cf.ByControlType(ControlType.Button).And(cf.ByName("Control")));
+
+	/// <summary>
+	/// Whether UI Automation finds the stand-in page's control, asked again while it times out (a look it gave up on
+	/// answers nothing).
+	/// </summary>
+	public bool FindsControl() => Finds(FindControl);
+
+	/// <summary>
+	/// Whether UI Automation finds a button named <paramref name="name"/>, as <see cref="FindsControl"/>.
+	/// </summary>
+	public bool FindsButton(string name) =>
+		Finds(() => Window.FindFirstDescendant(cf => cf.ByControlType(ControlType.Button).And(cf.ByName(name))));
+
+	/// <summary>Whether <paramref name="find"/> finds an element, asked again while UI Automation times out.</summary>
+	static bool Finds(Func<AutomationElement?> find)
+	{
+		bool found = false;
+		Until(() => "an answer of UI Automation", () =>
+		{
+			try
+			{
+				found = find() is not null;
+				return true;
+			}
+			catch (Exception error) when (error is COMException or TimeoutException)
+			{
+				return false;
+			}
+		});
+		return found;
+	}
 
 	/// <summary>The stand-in page's control in its top bar, in client DIPs.</summary>
 	public CssRect Control()
