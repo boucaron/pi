@@ -29,7 +29,7 @@ export const contextSchema = Type.Object({
 		type: "string",
 		enum: ["size", "list", "omit", "replace", "restore", "search"],
 		description:
-			"size: print only the context size, without items; list: print items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text across items",
+			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text across items",
 	}),
 	targets: Type.Optional(
 		Type.Array(Type.String({ description: "Entry id from context list, for actions omit and restore" }), {
@@ -39,6 +39,10 @@ export const contextSchema = Type.Object({
 	target: Type.Optional(Type.String({ description: "Entry id from context list, for action replace" })),
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
 	query: Type.Optional(Type.String({ description: "Text to look for, for action search" })),
+	// Required for list (checked in execute, the schema cannot say "required per action"), so the list
+	// output is bounded by the count the model itself names.
+	size: Type.Optional(Type.Integer({ minimum: 1, description: "Most items a list prints, oldest first" })),
+	includeOmitted: Type.Optional(Type.Boolean({ description: "Also print omitted items; default false" })),
 });
 
 export type ContextToolParams = Static<typeof contextSchema>;
@@ -94,7 +98,7 @@ export function createContextToolDefinition(
 		promptGuidelines: [
 			`Use ${CONTEXT_TOOL_NAME} to drop failed attempts and dead ends, and to shorten tool output you have already used.`,
 			`Call ${CONTEXT_TOOL_NAME} with action "size" when you only need the current token usage; it costs far less than the item list.`,
-			`Call ${CONTEXT_TOOL_NAME} with action "list" to get entry ids before omitting or replacing.`,
+			`Call ${CONTEXT_TOOL_NAME} with action "list" and a size to get entry ids before omitting or replacing; pass includeOmitted to list items you omitted earlier.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
 			`Use action "restore" on ids you omitted when you need their content again; it adds tokens back, and cannot bring back anything a compaction summarized away.`,
@@ -104,7 +108,8 @@ export function createContextToolDefinition(
 			const sessionManager = ctx.sessionManager;
 			const view = buildContextBranchView(sessionManager);
 			if (params.action === "size") return sizeResult(view, ctx, sessionManager, options.getPruning?.());
-			if (params.action === "list") return listResult(view, ctx, sessionManager, options.getPruning?.());
+			if (params.action === "list")
+				return listResult(view, ctx, sessionManager, options.getPruning?.(), listOf(params), params.includeOmitted);
 			if (params.action === "search") return searchResult(view, params.query);
 
 			const { api } = options;
@@ -135,6 +140,12 @@ export function createContextToolDefinition(
 			};
 		},
 	};
+}
+
+/** The item count a list call must name, so its output is bounded by the model's own choice. Tool arguments are wire input, so the check is here. */
+function listOf(params: ContextToolParams): number {
+	if (params.size === undefined) throw new Error('action "list" requires size');
+	return params.size;
 }
 
 /** The edit a call performs. */
@@ -202,22 +213,43 @@ function sizeResult(
 	};
 }
 
-/** One line per branch item: id, kind, tool and error for results, edit state, tokens, preview. */
+/**
+ * At most `size` items, oldest first: the oldest items are the usual prune targets, so they are the ones
+ * kept. Omitted items stay hidden unless asked for — they cost no context, so their lines are pure output
+ * cost, and `search` finds their text anyway.
+ */
 function listResult(
 	view: ReturnType<typeof buildContextBranchView>,
 	ctx: ExtensionToolContext,
 	sessionManager: ReadonlySessionManager,
 	pruning: ContextPruningRule | undefined,
+	size: number,
+	includeOmitted: boolean | undefined,
 ): ContextToolResult {
-	const lines = view.items.map((item) => {
-		return `${item.id} ${itemLabel(item)} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`;
-	});
-	const size = sizeLines(view, ctx, sessionManager, pruning);
-	const text =
-		lines.length === 0
-			? [...size, "The context is empty."].join("\n")
-			: [...size, "Context items:", lines.join("\n")].join("\n");
-	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 } };
+	const shown = includeOmitted === true ? [...view.items] : view.items.filter((item) => item.state !== "omitted");
+	const hidden = includeOmitted !== true && view.items.length > shown.length ? view.items.length - shown.length : 0;
+	const notes: string[] = [];
+	if (hidden > 0) notes.push(`${itemCount(hidden)} omitted, not listed; pass includeOmitted to list them.`);
+	if (shown.length > size) notes.push(`Showing the first ${size} of ${shown.length} items.`);
+	const lines =
+		shown.length === 0
+			? notes.length > 0
+				? notes
+				: ["The context is empty."]
+			: [
+					"Context items:",
+					...shown
+						.slice(0, size)
+						.map(
+							(item) =>
+								`${item.id} ${itemLabel(item)} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`,
+						),
+					...notes,
+				];
+	return {
+		content: [{ type: "text", text: [...sizeLines(view, ctx, sessionManager, pruning), ...lines].join("\n") }],
+		details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 },
+	};
 }
 
 /**

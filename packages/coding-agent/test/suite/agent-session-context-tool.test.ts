@@ -105,7 +105,7 @@ describe("AgentSession context tool", () => {
 	it("reports the context total against the model's window", async () => {
 		const { harness } = await createPlantedHarness();
 		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("context", { action: "list", size: 10 })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 
@@ -137,7 +137,7 @@ describe("AgentSession context tool", () => {
 	it("nudges to prune on list when the context passes the pruning budget", async () => {
 		const { harness } = await createPlantedHarness({ settings: { contextPruning: { tokens: 1 } } });
 		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("context", { action: "list", size: 10 })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 
@@ -154,7 +154,7 @@ describe("AgentSession context tool", () => {
 		// reports a real compaction threshold for the model (window minus the reserve).
 		const { harness } = await createPlantedHarness({ settings: { contextPruning: { fraction: 0 } } });
 		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("context", { action: "list", size: 10 })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 
@@ -171,7 +171,7 @@ describe("AgentSession context tool", () => {
 			settings: { contextPruning: { enabled: false, tokens: 0 } },
 		});
 		harness.setResponses([
-			fauxAssistantMessage([fauxToolCall("context", { action: "list" })], { stopReason: "toolUse" }),
+			fauxAssistantMessage([fauxToolCall("context", { action: "list", size: 10 })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("done"),
 		]);
 
@@ -181,6 +181,26 @@ describe("AgentSession context tool", () => {
 			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
 		);
 		expect(getMessageText(result)).not.toContain("Prune with omit");
+	});
+
+	it("hides omitted items from the list unless includeOmitted is true", async () => {
+		const { harness, resultEntryId } = await createPlantedHarness();
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("context", { action: "omit", targets: [resultEntryId] })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage([fauxToolCall("context", { action: "list", size: 10 })], { stopReason: "toolUse" }),
+			fauxAssistantMessage("done"),
+		]);
+
+		await harness.session.prompt("go");
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		const text = getMessageText(result);
+		expect(text).toContain("2 items omitted, not listed");
+		expect(text).not.toContain("command not found");
 	});
 
 	it("searches text of an omitted item", async () => {

@@ -156,7 +156,7 @@ describe("context tool edits", () => {
 
 	it("lists items with their ids so a later call can name them", async () => {
 		const sessionManager = createSession();
-		const { text, details } = await execute(sessionManager, { action: "list" });
+		const { text, details } = await execute(sessionManager, { action: "list", size: 10 });
 
 		expect(text).toContain("user");
 		expect(text).toContain("tool_result bash (error)");
@@ -164,11 +164,53 @@ describe("context tool edits", () => {
 		expect(details).toEqual({ omitted: [], replaced: [], restored: [], tokensFreed: 0 });
 	});
 
+	it("requires a size on list", async () => {
+		const sessionManager = createSession();
+
+		await expect(execute(sessionManager, { action: "list" })).rejects.toThrow(/requires size/);
+	});
+
+	it("cuts the list to the size and says how many items it left out", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < 12; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 5 });
+
+		expect(text).toContain("Showing the first 5 of 12 items.");
+		// Total line, item header, five item lines, the notice.
+		expect(text.split("\n").length).toBe(8);
+	});
+
+	it("hides omitted items unless the call asks for them", async () => {
+		const sessionManager = createSession();
+		const view = buildContextBranchView(sessionManager);
+		await execute(sessionManager, { action: "omit", targets: [view.items[2].id] });
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+		expect(text).toContain("2 items omitted, not listed");
+		expect(text).not.toContain(view.items[2].id);
+
+		const listed = await execute(sessionManager, { action: "list", size: 10, includeOmitted: true });
+		expect(listed.text).toContain(view.items[2].id);
+		expect(listed.text).toContain("[omitted]");
+		expect(listed.text).not.toContain("not listed");
+	});
+
+	it("does not call a fully omitted context empty when its items are hidden", async () => {
+		const sessionManager = createSession();
+		const view = buildContextBranchView(sessionManager);
+		await execute(sessionManager, { action: "omit", targets: [view.items[0].id, view.items[1].id] });
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+		expect(text).not.toContain("The context is empty.");
+		expect(text).toContain("3 items omitted, not listed");
+	});
+
 	it("reports the context total against the model's window", async () => {
 		const sessionManager = createSession();
 		const { text } = await execute(
 			sessionManager,
-			{ action: "list" },
+			{ action: "list", size: 10 },
 			{
 				contextUsage: { tokens: 90120, contextWindow: 200000, percent: 45, compactionThreshold: null },
 			},
@@ -210,7 +252,7 @@ describe("context tool edits", () => {
 		const sessionManager = createSession();
 		const { text } = await execute(
 			sessionManager,
-			{ action: "list" },
+			{ action: "list", size: 10 },
 			{
 				contextUsage: { tokens: null, contextWindow: 200000, percent: null, compactionThreshold: null },
 			},
@@ -221,7 +263,7 @@ describe("context tool edits", () => {
 
 	it("leaves out the window when the session reports no usage", async () => {
 		const sessionManager = createSession();
-		const { text } = await execute(sessionManager, { action: "list" });
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
 
 		expect(text.startsWith("Context: ")).toBe(true);
 		expect(text).toMatch(/^Context: [1-9]\d* tokens across 3 items\./);
@@ -231,7 +273,7 @@ describe("context tool edits", () => {
 		const sessionManager = createSession();
 		const pruning: ContextPruningRule = { enabled: true, fraction: 0.75, tokens: 10 };
 
-		const { text } = await execute(sessionManager, { action: "list" }, { pruning });
+		const { text } = await execute(sessionManager, { action: "list", size: 10 }, { pruning });
 		expect(text).toContain("pruning budget of 10 tokens");
 	});
 
@@ -241,7 +283,7 @@ describe("context tool edits", () => {
 
 		const { text } = await execute(
 			sessionManager,
-			{ action: "list" },
+			{ action: "list", size: 10 },
 			{ contextUsage: { tokens: 50, contextWindow: 200000, percent: 0, compactionThreshold: null }, pruning },
 		);
 		expect(text).toContain("pruning budget of 10 tokens");
@@ -253,7 +295,7 @@ describe("context tool edits", () => {
 
 		const { text } = await execute(
 			sessionManager,
-			{ action: "list" },
+			{ action: "list", size: 10 },
 			{
 				contextUsage: { tokens: 90_000, contextWindow: 200_000, percent: 45, compactionThreshold: 100_000 },
 				pruning,
@@ -268,7 +310,7 @@ describe("context tool edits", () => {
 
 		const { text } = await execute(
 			sessionManager,
-			{ action: "list" },
+			{ action: "list", size: 10 },
 			{
 				contextUsage: { tokens: 90_000, contextWindow: 200_000, percent: 45, compactionThreshold: 100_000 },
 				pruning,
@@ -281,7 +323,7 @@ describe("context tool edits", () => {
 		const sessionManager = createSession();
 		const pruning: ContextPruningRule = { enabled: false, fraction: 0, tokens: 0 };
 
-		const { text } = await execute(sessionManager, { action: "list" }, { pruning });
+		const { text } = await execute(sessionManager, { action: "list", size: 10 }, { pruning });
 		expect(text).not.toContain("Prune with omit");
 	});
 
