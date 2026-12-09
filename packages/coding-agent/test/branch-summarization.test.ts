@@ -155,7 +155,7 @@ describe("branch summarization", () => {
 				parentId: "failed",
 				timestamp: ts(3),
 				targetId: "failed",
-				replacement: null,
+				kind: "omit",
 			},
 			{
 				type: "message",
@@ -170,6 +170,7 @@ describe("branch summarization", () => {
 				parentId: "ok",
 				timestamp: ts(5),
 				targetId: "ok",
+				kind: "replace",
 				replacement: { content: "REPLACED_TEXT" },
 			},
 		];

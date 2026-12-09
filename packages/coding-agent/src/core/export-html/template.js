@@ -439,7 +439,7 @@
             parts.push('thinking', entry.thinkingLevel);
             break;
           case 'context_edit':
-            parts.push('context edit', entry.replacement === null ? 'omit' : 'replace', entry.targetId);
+            parts.push('context edit', entry.kind, entry.targetId);
             break;
         }
 
@@ -780,7 +780,7 @@
           case 'thinking_level_change':
             return labelHtml + `<span class="tree-muted">[thinking: ${escapeHtml(entry.thinkingLevel)}]</span>`;
           case 'context_edit':
-            return labelHtml + `<span class="tree-muted">[context ${entry.replacement === null ? 'omit' : 'replace'}: ${escapeHtml(entry.targetId)}]</span>`;
+            return labelHtml + `<span class="tree-muted">[context ${entry.kind}: ${escapeHtml(entry.targetId)}]</span>`;
           default:
             return labelHtml + `<span class="tree-muted">[${escapeHtml(entry.type)}]</span>`;
         }

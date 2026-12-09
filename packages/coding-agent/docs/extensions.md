@@ -730,7 +730,7 @@ pi.on("turn_end", async (event, ctx) => {
   return {
     entries: [
       ...event.entries,
-      { type: "context_edit", targetId: event.messageEntryId, replacement: null },
+      { type: "context_edit", targetId: event.messageEntryId, edit: { kind: "omit" } },
       {
         type: "custom_message",
         customType: "replacement-instruction",
@@ -1698,15 +1698,17 @@ pi.on("session_start", async (_event, ctx) => {
 });
 ```
 
-### pi.appendContextEdit(targetId, replacement)
+### pi.appendContextEdit(targetId, edit)
 
-Change what the model sees of one earlier entry on the active branch, append-only. `replacement: null` omits the entry from later requests; `{ content }` replaces only its content. Raw history, usage, exports, and the UI timeline keep the original entry, and a later edit can bring an omitted entry back. Returns the edit's entry id. Throws when the target is unknown, off-branch, or does not contribute editable content.
+Change what the model sees of one earlier entry on the active branch, append-only. `{ kind: "omit" }` drops the entry from later requests; `{ kind: "replace", content }` replaces only its content; `{ kind: "restore" }` brings an omitted entry back. Raw history, usage, exports, and the UI timeline keep the original entry. Returns the edit's entry id. Throws when the target is unknown, off-branch, or does not contribute editable content.
 
 ```typescript
 // Drop a failed tool result and the assistant message that asked for it
-pi.appendContextEdit(assistantEntryId, null);
+pi.appendContextEdit(assistantEntryId, { kind: "omit" });
 // Keep the entry, but show shorter content
-pi.appendContextEdit(resultEntryId, { content: "failed: not found" });
+pi.appendContextEdit(resultEntryId, { kind: "replace", content: "failed: not found" });
+// Put an omitted entry back when you need its content again
+pi.appendContextEdit(resultEntryId, { kind: "restore" });
 ```
 
 Omit an assistant message together with its tool results, or the next request carries results whose calls are gone. The built-in `context` tool does this for the model itself; see [CLI](cli.md#context-editing).
@@ -2688,7 +2690,7 @@ The lifecycle is:
 2. Keep loader tools, such as `search_tools`, active.
 3. During loader execution, call `pi.setActiveTools()` with the desired active tool names. Names must already be registered; unknown and `hidden` names are ignored.
 
-Pi also ships a built-in `tool_search` tool. Register tools with `exposure: "deferred"` to make them findable by it instead of writing your own loader; see [Tool Exposure](#tool-exposure). Another built-in tool, `context`, edits what the model sees through [`pi.appendContextEdit()`](#piappendcontextediteditid-targetid-replacement); see [CLI](cli.md#context-editing).
+Pi also ships a built-in `tool_search` tool. Register tools with `exposure: "deferred"` to make them findable by it instead of writing your own loader; see [Tool Exposure](#tool-exposure). Another built-in tool, `context`, edits what the model sees through [`pi.appendContextEdit()`](#piappendcontextediteditid-edit); see [CLI](cli.md#context-editing).
 
 #### Search tool example
 

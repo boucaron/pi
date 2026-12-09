@@ -1,14 +1,15 @@
 /**
- * The `context` tool: lets the model omit items from its own context, replace their content, or search
- * their text. Edits are append-only, so the session keeps everything and the next request sees less.
+ * The `context` tool: lets the model omit items from its own context, replace their content, restore
+ * what it omitted, or search their text. Edits are append-only, so the session keeps everything and the
+ * next request sees the result of the edits.
  */
 
 import type { TextContent } from "@earendil-works/pi-ai";
 import { type Static, Type } from "typebox";
 import { estimateProjectedContextTokens } from "../../core/compaction/compaction.ts";
 import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../../core/extensions/types.ts";
-import type { ReadonlySessionManager } from "../../core/session-manager.ts";
-import { buildContextBranchView, type ContextItem, currentAttemptIds, omitGroupIds } from "./items.ts";
+import type { ContextEditInput, ReadonlySessionManager } from "../../core/session-manager.ts";
+import { buildContextBranchView, type ContextItem, currentAttemptIds, targetGroupIds } from "./items.ts";
 import { MAX_SEARCH_MATCHES, type SearchHit, searchItems } from "./search.ts";
 
 export const CONTEXT_TOOL_NAME = "context";
@@ -21,17 +22,19 @@ export const MAX_REPLACEMENT_CHARS = 10_000;
 
 // One flat object, not a union of per-action objects: some providers build tool grammars from the
 // schema (llama.cpp does not support anyOf), and a top-level anyOf made them send empty arguments.
-// The cross-field rules (omit needs targets, replace needs target and content) are wire input the
-// schema cannot express, so execute() checks them.
+// The cross-field rules (omit and restore need targets, replace needs target and content) are wire input
+// the schema cannot express, so execute() checks them.
 export const contextSchema = Type.Object({
-	action: Type.Unsafe<"size" | "list" | "omit" | "replace" | "search">({
+	action: Type.Unsafe<"size" | "list" | "omit" | "replace" | "restore" | "search">({
 		type: "string",
-		enum: ["size", "list", "omit", "replace", "search"],
+		enum: ["size", "list", "omit", "replace", "restore", "search"],
 		description:
-			"size: print only the context size, without items; list: print items with their entry ids; omit: drop targets; replace: swap one item's content; search: find text across items",
+			"size: print only the context size, without items; list: print items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text across items",
 	}),
 	targets: Type.Optional(
-		Type.Array(Type.String({ description: "Entry id from context list, for action omit" }), { minItems: 1 }),
+		Type.Array(Type.String({ description: "Entry id from context list, for actions omit and restore" }), {
+			minItems: 1,
+		}),
 	),
 	target: Type.Optional(Type.String({ description: "Entry id from context list, for action replace" })),
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
@@ -45,7 +48,9 @@ export interface ContextToolDetails {
 	omitted: string[];
 	/** Entry ids whose content was replaced. */
 	replaced: string[];
-	/** Tokens the edits take out of the projected context. */
+	/** Entry ids whose original content is back in the model context. */
+	restored: string[];
+	/** Tokens the edits take out of the projected context; negative when they put context back. */
 	tokensFreed: number;
 }
 
@@ -79,7 +84,7 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: report the context size, list items with their entry ids, omit items you no longer need, replace the content of one item with a shorter version, or search the items' text to recover dropped material. Omitted items stay in the session; the next request only sees the result of your edits.",
+			"Edit what you see of this conversation: report the context size, list items with their entry ids, omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search the items' text to recover dropped material. Nothing leaves the session; the next request only sees the result of your edits.",
 		promptSnippet: "Report or edit the size and items of the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
@@ -92,6 +97,7 @@ export function createContextToolDefinition(
 			`Call ${CONTEXT_TOOL_NAME} with action "list" to get entry ids before omitting or replacing.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
+			`Use action "restore" on ids you omitted when you need their content again; it adds tokens back, and cannot bring back anything a compaction summarized away.`,
 			`Never edit the items of the request that is running now.`,
 		],
 		async execute(toolCallId, params, _signal, _onUpdate, ctx) {
@@ -105,7 +111,7 @@ export function createContextToolDefinition(
 			if (!api) throw new Error("the context tool was registered without an extension API");
 
 			const edit = editOf(params);
-			const targets = edit.action === "omit" ? edit.targets : [edit.target];
+			const targets = edit.action === "replace" ? [edit.target] : edit.targets;
 			if (targets.length > MAX_TARGETS_PER_CALL) {
 				throw new Error(`At most ${MAX_TARGETS_PER_CALL} targets per call, got ${targets.length}`);
 			}
@@ -120,27 +126,12 @@ export function createContextToolDefinition(
 			}
 
 			const tokensBefore = projectedTokens(sessionManager);
-			const omitted: string[] = [];
-			const replaced: string[] = [];
-			if (edit.action === "omit") {
-				omitted.push(...omitTargets(view, api, edit.targets));
-			} else {
-				replaceTarget(view, api, edit.target, edit.content);
-				replaced.push(edit.target);
-			}
+			const { details, summary } = applyEdit(view, api, edit);
 			const tokensAfter = projectedTokens(sessionManager);
-			const summary =
-				edit.action === "omit"
-					? `Omitted ${omitted.length} item${omitted.length === 1 ? "" : "s"}: ${omitted.join(", ")}`
-					: `Replaced ${edit.target}`;
+			const delta = tokensBefore - tokensAfter;
 			return {
-				content: [
-					{
-						type: "text",
-						text: `${summary}\nTokens ${tokensBefore} -> ${tokensAfter}, freed ${tokensBefore - tokensAfter}`,
-					},
-				],
-				details: { omitted, replaced, tokensFreed: tokensBefore - tokensAfter },
+				content: [{ type: "text", text: `${summary}\n${tokenDeltaLine(tokensBefore, tokensAfter, delta)}` }],
+				details: { ...details, tokensFreed: delta },
 			};
 		},
 	};
@@ -149,17 +140,53 @@ export function createContextToolDefinition(
 /** The edit a call performs. */
 type ContextEdit =
 	| { action: "omit"; targets: readonly string[] }
+	| { action: "restore"; targets: readonly string[] }
 	| { action: "replace"; target: string; content: string };
 
-/** The cross-field rules the flat schema cannot express: omit needs targets, replace needs target and content. Tool arguments are wire input, so they are checked here. */
+/** The cross-field rules the flat schema cannot express: omit and restore need targets, replace needs target and content. Tool arguments are wire input, so they are checked here. */
 function editOf(params: ContextToolParams): ContextEdit {
-	if (params.action === "omit") {
-		if (params.targets === undefined) throw new Error('action "omit" requires targets');
-		return { action: "omit", targets: params.targets };
+	if (params.action === "omit" || params.action === "restore") {
+		if (params.targets === undefined) throw new Error(`action "${params.action}" requires targets`);
+		return { action: params.action, targets: params.targets };
 	}
 	if (params.target === undefined) throw new Error('action "replace" requires target');
 	if (params.content === undefined) throw new Error('action "replace" requires content');
 	return { action: "replace", target: params.target, content: params.content };
+}
+
+/** Append the edit the call asks for, and report which entries it changed. */
+function applyEdit(
+	view: ReturnType<typeof buildContextBranchView>,
+	api: Pick<ExtensionAPI, "appendContextEdit">,
+	edit: ContextEdit,
+): { details: ContextToolDetails; summary: string } {
+	switch (edit.action) {
+		case "omit": {
+			const omitted = applyToGroups(view, api, edit.targets, { kind: "omit" });
+			return {
+				details: { omitted, replaced: [], restored: [], tokensFreed: 0 },
+				summary: `Omitted ${itemCount(omitted.length)}: ${omitted.join(", ")}`,
+			};
+		}
+		case "restore": {
+			const restored = applyToGroups(view, api, edit.targets, { kind: "restore" });
+			return {
+				details: { omitted: [], replaced: [], restored, tokensFreed: 0 },
+				summary: `Restored ${itemCount(restored.length)}: ${restored.join(", ")}`,
+			};
+		}
+		case "replace": {
+			replaceTarget(view, api, edit.target, edit.content);
+			return {
+				details: { omitted: [], replaced: [edit.target], restored: [], tokensFreed: 0 },
+				summary: `Replaced ${edit.target}`,
+			};
+		}
+	}
+}
+
+function itemCount(count: number): string {
+	return `${count} item${count === 1 ? "" : "s"}`;
 }
 
 /** The context size without its items: what the context costs, and the prune nudge when it fires. */
@@ -171,7 +198,7 @@ function sizeResult(
 ): ContextToolResult {
 	return {
 		content: [{ type: "text", text: sizeLines(view, ctx, sessionManager, pruning).join("\n") }],
-		details: { omitted: [], replaced: [], tokensFreed: 0 },
+		details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 },
 	};
 }
 
@@ -190,7 +217,7 @@ function listResult(
 		lines.length === 0
 			? [...size, "The context is empty."].join("\n")
 			: [...size, "Context items:", lines.join("\n")].join("\n");
-	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], tokensFreed: 0 } };
+	return { content: [{ type: "text", text }], details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 } };
 }
 
 /**
@@ -222,7 +249,7 @@ function searchResult(view: ReturnType<typeof buildContextBranchView>, query: st
 	const lines = hits.length === 0 ? [`No matches for "${trimmed}".`] : [...hits.map(hitLine), ...capped];
 	return {
 		content: [{ type: "text", text: lines.join("\n") }],
-		details: { omitted: [], replaced: [], tokensFreed: 0 },
+		details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 },
 	};
 }
 
@@ -264,21 +291,22 @@ function pruneNudge(
 	return `Context is at ${Math.round((tokens / threshold) * 100)}% of the compaction threshold. Prune with omit or replace to make room.`;
 }
 
-/** Append a `null` edit for every entry of each target's group, and return the entries omitted. */
-function omitTargets(
+/** Append one edit for every entry of each target's group, and return the entries it changed. */
+function applyToGroups(
 	view: ReturnType<typeof buildContextBranchView>,
 	api: Pick<ExtensionAPI, "appendContextEdit">,
 	targets: readonly string[],
+	edit: ContextEditInput,
 ): string[] {
-	const omitted: string[] = [];
+	const edited: string[] = [];
 	for (const target of targets) {
-		for (const id of omitGroupIds(view, target)) {
-			if (omitted.includes(id)) continue;
-			api.appendContextEdit(id, null);
-			omitted.push(id);
+		for (const id of targetGroupIds(view, target)) {
+			if (edited.includes(id)) continue;
+			api.appendContextEdit(id, edit);
+			edited.push(id);
 		}
 	}
-	return omitted;
+	return edited;
 }
 
 /** Append a content edit for one target, refusing an assistant message whose tool calls still have results. */
@@ -299,7 +327,12 @@ function replaceTarget(
 	) {
 		throw new Error(`Entry ${target} is an assistant message with tool calls; omit that attempt instead`);
 	}
-	api.appendContextEdit(target, { content });
+	api.appendContextEdit(target, { kind: "replace", content });
+}
+
+/** The token change an edit made: a restore puts context back, so the second half names the direction. */
+function tokenDeltaLine(before: number, after: number, delta: number): string {
+	return `Tokens ${before} -> ${after}, ${delta >= 0 ? `freed ${delta}` : `added ${-delta}`}`;
 }
 
 /** Projected context tokens now, including any edits appended since the last call. */

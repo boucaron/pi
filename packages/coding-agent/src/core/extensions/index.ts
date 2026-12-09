@@ -55,6 +55,7 @@ export type {
 	// Context
 	CompactOptions,
 	ContextEditEntryDraft,
+	ContextEditInput,
 	// Events - Agent
 	ContextEvent,
 	// Event Results

@@ -257,6 +257,41 @@ describe("AgentSession context tool", () => {
 		expect(requests[2].some((text) => text.includes("ask again"))).toBe(true);
 	});
 
+	it("restores an omitted attempt in the next request", async () => {
+		const { harness, resultEntryId } = await createPlantedHarness();
+		const requests: string[][] = [];
+		harness.setResponses([
+			(context: TranscriptContext) => {
+				requests.push(context.messages.map(getMessageText));
+				return fauxAssistantMessage([fauxToolCall("context", { action: "omit", targets: [resultEntryId] })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context: TranscriptContext) => {
+				requests.push(context.messages.map(getMessageText));
+				return fauxAssistantMessage([fauxToolCall("context", { action: "restore", targets: [resultEntryId] })], {
+					stopReason: "toolUse",
+				});
+			},
+			(context: TranscriptContext) => {
+				requests.push(context.messages.map(getMessageText));
+				return fauxAssistantMessage("done");
+			},
+		]);
+
+		await harness.session.prompt("go");
+
+		expect(requests[1]?.some((message) => message.includes("command not found"))).toBe(false);
+		// The attempt comes back whole: the assistant message and its result, so the request stays valid.
+		expect(requests[2]?.some((message) => message.includes("let me run them"))).toBe(true);
+		expect(requests[2]?.some((message) => message.includes("command not found"))).toBe(true);
+
+		const result = harness.session.messages.findLast(
+			(message): message is ToolResultMessage => message.role === "toolResult" && message.toolName === "context",
+		);
+		expect(getMessageText(result)).toMatch(/^Restored 2 items: /);
+	});
+
 	it("reports an unknown entry id as a tool error", async () => {
 		const { harness } = await createPlantedHarness();
 		harness.setResponses([

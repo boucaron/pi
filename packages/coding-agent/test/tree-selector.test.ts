@@ -166,7 +166,7 @@ describe("TreeSelectorComponent", () => {
 					parentId: "asst-1",
 					timestamp: new Date().toISOString(),
 					targetId: "asst-1",
-					replacement: null,
+					kind: "omit",
 				},
 			];
 			const tree = buildTree(entries);

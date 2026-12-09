@@ -82,10 +82,11 @@ export function buildContextBranchView(sessionManager: ReadonlySessionManager): 
 }
 
 /**
- * The entries one `omit` target expands to: the whole attempt group (the assistant entry and its tool results)
- * for a tool result or an assistant entry, the target itself for a user or custom entry.
+ * The entries one target expands to for an edit: the whole attempt group (the assistant entry and its tool
+ * results) for a tool result or an assistant entry, the target itself for a user or custom entry. Omit and
+ * restore both use it, so restoring a result brings its attempt back.
  */
-export function omitGroupIds(view: ContextBranchView, targetId: string): readonly string[] {
+export function targetGroupIds(view: ContextBranchView, targetId: string): readonly string[] {
 	const entry = view.entryById.get(targetId);
 	if (entry === undefined) return [];
 	if (entry.type === "custom_message") return [targetId];
@@ -117,13 +118,19 @@ function contextItem(source: ContextEditableEntry, edit: ContextEditEntry | unde
 		kind: kindOf(source),
 		tokens,
 		preview: previewOf(source),
-		state: edit === undefined ? "projected" : edit.replacement === null ? "omitted" : "replaced",
+		state: stateOf(edit),
 	};
 	if (source.type === "message" && source.message.role === "toolResult") {
 		item.toolName = source.message.toolName;
 		item.isError = source.message.isError;
 	}
 	return item;
+}
+
+/** A restore leaves the item projected: the model sees the original entry again. */
+function stateOf(edit: ContextEditEntry | undefined): ContextItemState {
+	if (edit === undefined || edit.kind === "restore") return "projected";
+	return edit.kind === "omit" ? "omitted" : "replaced";
 }
 
 function kindOf(entry: ContextEditableEntry): ContextItemKind {

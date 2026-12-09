@@ -143,8 +143,8 @@ describe("AgentSession actionable boundaries", () => {
 						if (!user) throw new Error("missing user entry");
 						return {
 							entries: [
-								{ type: "context_edit", targetId: user.id, replacement: { content: instruction } },
-								{ type: "context_edit", targetId: event.messageEntryId, replacement: null },
+								{ type: "context_edit", targetId: user.id, edit: { kind: "replace", content: instruction } },
+								{ type: "context_edit", targetId: event.messageEntryId, edit: { kind: "omit" } },
 								{ type: "custom", customType: "bookkeeping", data: { source: "test" } },
 							],
 							continue: true,
@@ -457,7 +457,7 @@ describe("AgentSession actionable boundaries", () => {
 							entries: [user.id, event.messageEntryId, ...event.toolResultEntryIds].map((targetId) => ({
 								type: "context_edit" as const,
 								targetId,
-								replacement: null,
+								edit: { kind: "omit" },
 							})),
 							continue: true,
 						};
@@ -523,7 +523,7 @@ describe("AgentSession actionable boundaries", () => {
 						if (handled) return;
 						handled = true;
 						return {
-							entries: [{ type: "context_edit", targetId: event.messageEntryId, replacement: null }],
+							entries: [{ type: "context_edit", targetId: event.messageEntryId, edit: { kind: "omit" } }],
 						};
 					});
 				},
@@ -561,7 +561,7 @@ describe("AgentSession actionable boundaries", () => {
 							.reverse()
 							.find((entry) => entry.type === "message" && entry.message.role === "user");
 						if (!user) throw new Error("missing user entry");
-						return { entries: [{ type: "context_edit", targetId: user.id, replacement: null }] };
+						return { entries: [{ type: "context_edit", targetId: user.id, edit: { kind: "omit" } }] };
 					});
 				},
 			],
@@ -586,7 +586,7 @@ describe("AgentSession actionable boundaries", () => {
 			content: "small input",
 			timestamp: Date.now() - 3,
 		});
-		harness.sessionManager.appendContextEdit(userId, { content: "edited input" });
+		harness.sessionManager.appendContextEdit(userId, { kind: "replace", content: "edited input" });
 		const response = fauxAssistantMessage("answer", { timestamp: Date.now() - 2 });
 		response.usage = { ...response.usage, input: 50_000, output: 1, totalTokens: 50_001 };
 		harness.sessionManager.appendMessage(response);
@@ -685,7 +685,7 @@ describe("AgentSession actionable boundaries", () => {
 							entries: targets.map((targetId) => ({
 								type: "context_edit" as const,
 								targetId,
-								replacement: null,
+								edit: { kind: "omit" },
 							})),
 							continue: true,
 						};
@@ -910,6 +910,7 @@ describe("durable length recovery", () => {
 		});
 		const partialId = harness.sessionManager.appendMessage(partial);
 		harness.sessionManager.appendContextEdit(partialId, {
+			kind: "replace",
 			content: [{ type: "text", text: "edited partial" }],
 		});
 		harness.session.refreshContext();
@@ -918,7 +919,7 @@ describe("durable length recovery", () => {
 		await harness.session.prompt("next prompt");
 
 		const edits = harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit");
-		expect(edits.filter((entry) => entry.targetId === partialId).at(-1)?.replacement).toBeNull();
+		expect(edits.filter((entry) => entry.targetId === partialId).at(-1)?.kind).toBe("omit");
 		expect(
 			harness.sessionManager
 				.buildSessionProjection()
@@ -943,7 +944,7 @@ describe("durable length recovery", () => {
 								{
 									type: "context_edit",
 									targetId: event.messageEntryId,
-									replacement: { content: [{ type: "text", text: "retained error" }] },
+									edit: { kind: "replace", content: [{ type: "text", text: "retained error" }] },
 								},
 							],
 						};
@@ -969,7 +970,7 @@ describe("durable length recovery", () => {
 		expect(harness.faux.state.callCount).toBe(2);
 		expect(overflowId).toBeDefined();
 		const edits = harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit");
-		expect(edits.filter((entry) => entry.targetId === overflowId).at(-1)?.replacement).toBeNull();
+		expect(edits.filter((entry) => entry.targetId === overflowId).at(-1)?.kind).toBe("omit");
 	});
 
 	it("keeps follow-up work behind an automatic error retry", async () => {

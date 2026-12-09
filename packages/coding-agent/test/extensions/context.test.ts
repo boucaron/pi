@@ -1,8 +1,8 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
-import type { ContextEditReplacement, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
+import type { ContextEditInput, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
-import { buildContextBranchView, currentAttemptIds, omitGroupIds } from "../../src/extensions/context/items.ts";
+import { buildContextBranchView, currentAttemptIds, targetGroupIds } from "../../src/extensions/context/items.ts";
 import { MAX_SEARCH_MATCHES } from "../../src/extensions/context/search.ts";
 import {
 	type ContextPruningRule,
@@ -72,15 +72,15 @@ async function execute(
 ): Promise<{
 	text: string;
 	details: ContextToolDetails;
-	edits: { targetId: string; replacement: ContextEditReplacement }[];
+	edits: { targetId: string; edit: ContextEditInput }[];
 }> {
-	const edits: { targetId: string; replacement: ContextEditReplacement }[] = [];
+	const edits: { targetId: string; edit: ContextEditInput }[] = [];
 	const pruning = options.pruning;
 	const tool = createContextToolDefinition({
 		api: {
-			appendContextEdit: (targetId, replacement) => {
-				edits.push({ targetId, replacement });
-				return sessionManager.appendContextEdit(targetId, replacement);
+			appendContextEdit: (targetId, edit) => {
+				edits.push({ targetId, edit });
+				return sessionManager.appendContextEdit(targetId, edit);
 			},
 		},
 		getPruning: pruning === undefined ? undefined : () => pruning,
@@ -108,8 +108,8 @@ describe("context items", () => {
 		expect(result.tokens).toBeGreaterThan(0);
 
 		const resultId = result.id;
-		sessionManager.appendContextEdit(resultId, null);
-		sessionManager.appendContextEdit(user.id, { content: "run the tests, quietly" });
+		sessionManager.appendContextEdit(resultId, { kind: "omit" });
+		sessionManager.appendContextEdit(user.id, { kind: "replace", content: "run the tests, quietly" });
 		const edited = buildContextBranchView(sessionManager);
 		expect(edited.items.find((item) => item.id === resultId)?.state).toBe("omitted");
 		expect(edited.items.find((item) => item.id === resultId)?.tokens).toBe(0);
@@ -121,9 +121,9 @@ describe("context items", () => {
 		const view = buildContextBranchView(sessionManager);
 		const [user, assistant, result] = view.items;
 
-		expect(omitGroupIds(view, assistant.id)).toEqual([assistant.id, result.id]);
-		expect(omitGroupIds(view, result.id)).toEqual([assistant.id, result.id]);
-		expect(omitGroupIds(view, user.id)).toEqual([user.id]);
+		expect(targetGroupIds(view, assistant.id)).toEqual([assistant.id, result.id]);
+		expect(targetGroupIds(view, result.id)).toEqual([assistant.id, result.id]);
+		expect(targetGroupIds(view, user.id)).toEqual([user.id]);
 	});
 
 	it("names the entries of the attempt currently running", () => {
@@ -161,7 +161,7 @@ describe("context tool edits", () => {
 		expect(text).toContain("user");
 		expect(text).toContain("tool_result bash (error)");
 		expect(text).toContain("[projected]");
-		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
+		expect(details).toEqual({ omitted: [], replaced: [], restored: [], tokensFreed: 0 });
 	});
 
 	it("reports the context total against the model's window", async () => {
@@ -184,7 +184,7 @@ describe("context tool edits", () => {
 		expect(text).toMatch(/^Context: [1-9]\d* tokens across 3 items\.$/);
 		expect(text).not.toContain("user");
 		expect(text).not.toContain("Context items:");
-		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
+		expect(details).toEqual({ omitted: [], replaced: [], restored: [], tokensFreed: 0 });
 	});
 
 	it("reports free tokens against the window on size", async () => {
@@ -295,8 +295,39 @@ describe("context tool edits", () => {
 			content: "failed: command not found",
 		});
 
-		expect(edits).toEqual([{ targetId: resultId, replacement: { content: "failed: command not found" } }]);
+		expect(edits).toEqual([{ targetId: resultId, edit: { kind: "replace", content: "failed: command not found" } }]);
 		expect(details.replaced).toEqual([resultId]);
+	});
+
+	it("restores omitted items and reports the tokens it adds back", async () => {
+		const sessionManager = createSession();
+		const view = buildContextBranchView(sessionManager);
+		const resultId = view.items[2].id;
+
+		await execute(sessionManager, { action: "omit", targets: [resultId] });
+		const { text, details, edits } = await execute(sessionManager, { action: "restore", targets: [resultId] });
+
+		expect(edits.map((edit) => edit.edit)).toEqual([{ kind: "restore" }, { kind: "restore" }]);
+		expect(details.restored).toEqual([view.items[1].id, resultId]);
+		expect(details.tokensFreed).toBeLessThan(0);
+		expect(text).toContain("added");
+		expect(sessionManager.buildSessionProjection().messages.some((message) => message.role === "toolResult")).toBe(
+			true,
+		);
+	});
+
+	it("reports a restored item as projected again", async () => {
+		const sessionManager = createSession();
+		const view = buildContextBranchView(sessionManager);
+		const resultId = view.items[2].id;
+
+		await execute(sessionManager, { action: "omit", targets: [resultId] });
+		expect(buildContextBranchView(sessionManager).items.find((item) => item.id === resultId)?.state).toBe("omitted");
+
+		await execute(sessionManager, { action: "restore", targets: [resultId] });
+		expect(buildContextBranchView(sessionManager).items.find((item) => item.id === resultId)?.state).toBe(
+			"projected",
+		);
 	});
 
 	it("refuses to replace an assistant message that has tool calls", async () => {
@@ -330,6 +361,7 @@ describe("context tool edits", () => {
 		const sessionManager = createSession();
 
 		await expect(execute(sessionManager, { action: "omit" })).rejects.toThrow(/requires targets/);
+		await expect(execute(sessionManager, { action: "restore" })).rejects.toThrow(/requires targets/);
 		await expect(execute(sessionManager, { action: "replace" })).rejects.toThrow(/requires target/);
 		await expect(execute(sessionManager, { action: "replace", target: "x" })).rejects.toThrow(/requires content/);
 	});
@@ -356,7 +388,7 @@ describe("context tool edits", () => {
 
 		expect(text).toContain("tool_result bash (error) [projected] | ");
 		expect(text).toContain(">>command<< not found");
-		expect(details).toEqual({ omitted: [], replaced: [], tokensFreed: 0 });
+		expect(details).toEqual({ omitted: [], replaced: [], restored: [], tokensFreed: 0 });
 	});
 
 	it("reports no matches", async () => {

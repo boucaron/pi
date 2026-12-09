@@ -158,7 +158,7 @@ Built-in extensions add three more tools. They are off by default; the MCP exten
 |---|---|
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
-| `context` | Edit what the model sees of the conversation: list its items, omit items it no longer needs, or replace the content of one item with a shorter version |
+| `context` | Report or edit the size and items of the context the model sees: list them, omit items it no longer needs, replace one item's content with a shorter version, or restore omitted items |
 
 ### Enable codemode
 
@@ -188,7 +188,7 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 
 ### Context editing
 
-`context` is off by default; enable it with `"defaultTools": ["+context"]` or `--tools`. Its four actions edit the items the model sees: `list` prints them with their entry ids and one line giving the tokens the whole context costs against the model's window, `omit` drops items from later requests, `replace` gives one item shorter content, and `search` looks for a query (literal, case-insensitive) in the text of any item on the active branch — including omitted ones — returning up to 10 matches with a short window around each. Omitting an assistant message also omits its tool results, so a request stays valid. The edits are append-only `context_edit` entries (see [ContextEditEntry](session-format.md#contexteditentry)): the session keeps every original entry, the UI timeline is unchanged, and a later edit can bring an omitted item back.
+`context` is off by default; enable it with `"defaultTools": ["+context"]` or `--tools`. Its actions edit the items the model sees: `size` prints only the one line giving the tokens the whole context costs against the model's window, `list` prints the items with their entry ids and that same line, `omit` drops items from later requests, `replace` gives one item shorter content, `restore` brings omitted items back, and `search` looks for a query (literal, case-insensitive) in the text of any item on the active branch — including omitted ones — returning up to 10 matches with a short window around each. Omitting an assistant message also omits its tool results, so a request stays valid; restoring one brings the attempt back. Restoring adds tokens back and cannot recover anything a compaction summarized away. The edits are append-only `context_edit` entries (see [ContextEditEntry](session-format.md#contexteditentry)): the session keeps every original entry and the UI timeline is unchanged.
 
 When the context grows large, the `list` output gains a prune nudge: by default once tokens reach 75% of the compaction threshold, tunable with the `contextPruning` setting (a fixed `contextPruning.tokens` budget instead of the fraction, or `contextPruning.enabled: false` to silence it; see [Settings](settings.md)).
 

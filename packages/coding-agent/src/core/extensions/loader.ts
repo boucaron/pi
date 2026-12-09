@@ -22,7 +22,7 @@ import { createSyntheticSourceInfo, getSyntheticPathSource, isSyntheticPath } fr
 import { time } from "../timings.ts";
 import type { ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 import type {
-	ContextEditReplacement,
+	ContextEditInput,
 	EntryRenderer,
 	Extension,
 	ExtensionAPI,
@@ -411,9 +411,9 @@ function createExtensionAPI(
 			runtime.appendEntry(customType, data);
 		},
 
-		appendContextEdit(targetId: string, replacement: ContextEditReplacement): string {
+		appendContextEdit(targetId: string, edit: ContextEditInput): string {
 			assertActive();
-			return runtime.appendContextEdit(targetId, replacement);
+			return runtime.appendContextEdit(targetId, edit);
 		},
 
 		appendUsage(record: UsageRecord): void {

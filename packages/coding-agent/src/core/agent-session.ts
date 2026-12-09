@@ -1048,7 +1048,7 @@ export class AgentSession {
 					);
 					break;
 				case "context_edit":
-					entryId = manager.appendContextEdit(draft.targetId, draft.replacement);
+					entryId = manager.appendContextEdit(draft.targetId, draft.edit);
 					break;
 				case "compaction": {
 					const tokensBefore = estimateProjectedContextTokens(
@@ -1356,7 +1356,7 @@ export class AgentSession {
 		}
 		for (const targetId of targetIds) {
 			if (!targetId) continue;
-			const editId = this.sessionManager.appendContextEdit(targetId, null);
+			const editId = this.sessionManager.appendContextEdit(targetId, { kind: "omit" });
 			const entry = this.sessionManager.getEntry(editId);
 			if (entry) this._emit({ type: "entry_appended", entry });
 		}
@@ -3216,8 +3216,7 @@ export class AgentSession {
 			.at(-1);
 		const assistantRetainedForExplicitRecovery =
 			assistantEntryId === undefined ||
-			(!entriesAfterAssistant.some((entry) => entry.type === "compaction") &&
-				latestAssistantEdit?.replacement !== null);
+			(!entriesAfterAssistant.some((entry) => entry.type === "compaction") && latestAssistantEdit?.kind !== "omit");
 		const assistantUsageMatchesProjection = assistantIsProjected && !hasPostAssistantContextEdit;
 		const explicitOverflow = assistantMessage.stopReason === "error" && isContextOverflow(assistantMessage);
 		const contextOverflow =
@@ -3632,8 +3631,8 @@ export class AgentSession {
 				},
 				// The agent state keeps the raw messages of the run in progress; the projection is rebuilt
 				// per request, so an edit takes effect on the next request without replacing that state.
-				appendContextEdit: (targetId, replacement) => {
-					const entryId = this.sessionManager.appendContextEdit(targetId, replacement);
+				appendContextEdit: (targetId, edit) => {
+					const entryId = this.sessionManager.appendContextEdit(targetId, edit);
 					const entry = this.sessionManager.getEntry(entryId);
 					if (entry) {
 						this._emit({ type: "entry_appended", entry });

@@ -72,7 +72,7 @@ import type { ScopedModel } from "../model-resolver.ts";
 import type {
 	BranchSummaryEntry,
 	CompactionEntry,
-	ContextEditEntry,
+	ContextEditInput,
 	CustomEntry,
 	ProjectedSessionEntry,
 	ReadonlySessionManager,
@@ -105,6 +105,7 @@ import type {
 import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../virtual-models.ts";
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
+export type { ContextEditInput } from "../session-manager.ts";
 export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
@@ -1015,13 +1016,10 @@ export interface CustomMessageEntryDraft {
 	details?: unknown;
 }
 
-/** Change a context edit applies to one earlier entry: `null` omits it from model context. */
-export type ContextEditReplacement = ContextEditEntry["replacement"];
-
 export interface ContextEditEntryDraft {
 	type: "context_edit";
 	targetId: string;
-	replacement: ContextEditReplacement;
+	edit: ContextEditInput;
 }
 
 export interface CompactionEntryDraft {
@@ -1811,11 +1809,12 @@ export interface ExtensionAPI {
 
 	/**
 	 * Append an append-only edit to one earlier model-visible entry on the active branch, so the next
-	 * provider request omits it (`replacement: null`) or replaces its content. Raw history, usage,
-	 * exports, and the UI timeline keep the original entry. Returns the edit's entry id. Throws when the
-	 * target is unknown, off-branch, or does not contribute editable content.
+	 * provider request omits it (`kind: "omit"`), replaces its content (`kind: "replace"`), or sees the
+	 * original entry again (`kind: "restore"`). Raw history, usage, exports, and the UI timeline keep the
+	 * original entry. Returns the edit's entry id. Throws when the target is unknown, off-branch, or does
+	 * not contribute editable content.
 	 */
-	appendContextEdit(targetId: string, replacement: ContextEditReplacement): string;
+	appendContextEdit(targetId: string, edit: ContextEditInput): string;
 
 	/**
 	 * Record model usage that the session's own messages do not carry, such as a subagent's run in its
@@ -2189,7 +2188,7 @@ export type SendUserMessageHandler = (
 
 export type AppendEntryHandler = <T = unknown>(customType: string, data?: T) => void;
 
-export type AppendContextEditHandler = (targetId: string, replacement: ContextEditReplacement) => string;
+export type AppendContextEditHandler = (targetId: string, edit: ContextEditInput) => string;
 
 /** Usage recorded with `pi.appendUsage()`: `kind` names its source (e.g. "subagent"), `note` qualifies it. */
 export type UsageRecord = Pick<UsageEntry, "kind" | "provider" | "model" | "usage" | "note">;

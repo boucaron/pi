@@ -834,7 +834,7 @@ function findProjectedCutPoint(
 	const hasExternalReplacement = suffix.some(
 		(entry) =>
 			entry.sourceEntry.type === "context_edit" &&
-			entry.sourceEntry.replacement !== null &&
+			entry.sourceEntry.kind === "replace" &&
 			!omittedSuffixIds.has(entry.sourceEntry.targetId),
 	);
 	const isRecoveryOmissionSuffix =

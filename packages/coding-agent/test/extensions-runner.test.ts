@@ -1020,7 +1020,7 @@ describe("ExtensionRunner", () => {
 			const first = await loadExtensionFromFactory(
 				(pi) => {
 					pi.on("agent_before_settle", () => ({
-						entries: [{ type: "context_edit", targetId: "missing", replacement: null }],
+						entries: [{ type: "context_edit", targetId: "missing", edit: { kind: "omit" } }],
 					}));
 				},
 				tempDir,

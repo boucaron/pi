@@ -38,7 +38,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
-export const CURRENT_SESSION_VERSION = 3;
+export const CURRENT_SESSION_VERSION = 4;
 
 export interface SessionHeader {
 	type: "session";
@@ -171,12 +171,51 @@ export type ContextEditableContent =
 	| ToolResultMessage["content"]
 	| CustomMessage["content"];
 
-/** Append-only change to one earlier entry's contribution to model context. */
-export interface ContextEditEntry extends SessionEntryBase {
+/** Append-only edit that drops its target from model context. */
+export interface ContextOmitEntry extends SessionEntryBase {
 	type: "context_edit";
 	targetId: string;
-	/** Null omits the target from model context. A value replaces only its content. */
-	replacement: { content: ContextEditableContent } | null;
+	kind: "omit";
+}
+
+/** Append-only edit that swaps its target's content, keeping the target's role and metadata. */
+export interface ContextReplaceEntry extends SessionEntryBase {
+	type: "context_edit";
+	targetId: string;
+	kind: "replace";
+	replacement: { content: ContextEditableContent };
+}
+
+/**
+ * Append-only edit that undoes the earlier edits of its target, so the model sees the original entry
+ * again. It cannot resurrect what a compaction summarized away: compaction rewrites the branch instead
+ * of recording an edit.
+ */
+export interface ContextRestoreEntry extends SessionEntryBase {
+	type: "context_edit";
+	targetId: string;
+	kind: "restore";
+}
+
+/** Append-only change to one earlier entry's contribution to model context. */
+export type ContextEditEntry = ContextOmitEntry | ContextReplaceEntry | ContextRestoreEntry;
+
+/** The edit a caller asks for: an entry above without its id, parent, and timestamp. */
+export type ContextEditInput =
+	| { kind: "omit" }
+	| { kind: "replace"; content: ContextEditableContent }
+	| { kind: "restore" };
+
+/** Wire input for a replacement: the extension API takes it untyped, so the shape is checked. */
+function isEditableContent(content: ContextEditableContent): boolean {
+	return typeof content === "string" || Array.isArray(content);
+}
+
+/** String replacements for assistant and tool-result entries become one text block, since those roles require content arrays. */
+function normalizedReplacement(content: ContextEditableContent, targetRole: string): ContextEditableContent {
+	return (targetRole === "assistant" || targetRole === "toolResult") && typeof content === "string"
+		? [{ type: "text" as const, text: content }]
+		: content;
 }
 
 /** Session entry - has id/parentId for tree structure (returned by "read" methods in SessionManager) */
@@ -330,6 +369,35 @@ function migrateV2ToV3(entries: FileEntry[]): void {
 	}
 }
 
+/** A context edit as files older than v4 store it: `replacement` carries the edit, and `kind` is what the migration adds. */
+interface StoredContextEdit {
+	type: "context_edit";
+	targetId: string;
+	replacement?: { content: ContextEditableContent } | null;
+	kind?: "omit" | "replace";
+}
+
+/** Migrate v3 → v4: name the kind of every stored context edit. Mutates in place. */
+function migrateV3ToV4(entries: FileEntry[]): void {
+	for (const entry of entries) {
+		if (entry.type === "session") {
+			entry.version = 4;
+			continue;
+		}
+
+		if (entry.type === "context_edit") {
+			// Only files older than v4 reach here, so every edit still carries `replacement` and no `kind`.
+			const stored = entry as unknown as StoredContextEdit;
+			if (stored.replacement === null) {
+				delete stored.replacement;
+				stored.kind = "omit";
+			} else {
+				stored.kind = "replace";
+			}
+		}
+	}
+}
+
 /**
  * Run all necessary migrations to bring entries to current version.
  * Mutates entries in place. Returns true if any migration was applied.
@@ -342,6 +410,7 @@ function migrateToCurrentVersion(entries: FileEntry[]): boolean {
 
 	if (version < 2) migrateV1ToV2(entries);
 	if (version < 3) migrateV2ToV3(entries);
+	if (version < 4) migrateV3ToV4(entries);
 
 	return true;
 }
@@ -531,13 +600,13 @@ export function isContextEditableEntry(entry: SessionEntry): entry is ContextEdi
 	);
 }
 
-/** Project one entry into model-visible messages, applying its latest context edit if any. */
+/** Project one entry into model-visible messages, applying its latest context edit if any. A restore projects the original entry. */
 export function projectContextEntry(entry: SessionEntry, edit: ContextEditEntry | undefined): AgentMessage[] {
 	const messages = sessionEntryToContextMessages(entry);
-	if (!edit) return messages;
-	const replacement = edit.replacement;
-	if (replacement === null) return [];
+	if (!edit || edit.kind === "restore") return messages;
+	if (edit.kind === "omit") return [];
 
+	const replacement = edit.replacement;
 	return messages.map((message) => {
 		if (
 			message.role !== "user" &&
@@ -1413,14 +1482,9 @@ export class SessionManager {
 	}
 
 	/** Append a branch-local edit to an earlier model-visible entry. */
-	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): string {
-		if (
-			replacement !== null &&
-			(typeof replacement !== "object" ||
-				!("content" in replacement) ||
-				(typeof replacement.content !== "string" && !Array.isArray(replacement.content)))
-		) {
-			throw new Error("Context edit replacement must be null or contain string/array content");
+	appendContextEdit(targetId: string, edit: ContextEditInput): string {
+		if (edit.kind === "replace" && !isEditableContent(edit.content)) {
+			throw new Error("Context edit replacement must contain string or array content");
 		}
 		const target = this.byId.get(targetId);
 		if (!target) throw new Error(`Entry ${targetId} not found`);
@@ -1431,20 +1495,17 @@ export class SessionManager {
 			throw new Error(`Entry ${targetId} does not contribute editable model content`);
 		}
 		const targetRole = target.type === "message" ? target.message.role : "custom";
-		const normalizedReplacement =
-			replacement !== null &&
-			(targetRole === "assistant" || targetRole === "toolResult") &&
-			typeof replacement.content === "string"
-				? { content: [{ type: "text" as const, text: replacement.content }] }
-				: replacement;
-		const entry: ContextEditEntry = {
-			type: "context_edit",
+		const base = {
+			type: "context_edit" as const,
 			id: generateId(this.byId),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			targetId,
-			replacement: normalizedReplacement,
 		};
+		const entry: ContextEditEntry =
+			edit.kind === "replace"
+				? { ...base, kind: "replace", replacement: { content: normalizedReplacement(edit.content, targetRole) } }
+				: { ...base, kind: edit.kind };
 		this._appendEntry(entry);
 		return entry.id;
 	}

@@ -613,7 +613,7 @@ class TreeList implements Component {
 				parts.push("custom", entry.customType);
 				break;
 			case "context_edit":
-				parts.push("context edit", entry.replacement === null ? "omit" : "replace", entry.targetId);
+				parts.push("context edit", entry.kind, entry.targetId);
 				break;
 			case "label":
 				parts.push("label", entry.label ?? "");
@@ -846,7 +846,7 @@ class TreeList implements Component {
 				result = theme.fg("dim", `[custom: ${entry.customType}]`);
 				break;
 			case "context_edit":
-				result = theme.fg("dim", `[context ${entry.replacement === null ? "omit" : "replace"}: ${entry.targetId}]`);
+				result = theme.fg("dim", `[context ${entry.kind}: ${entry.targetId}]`);
 				break;
 			case "label":
 				result = theme.fg("dim", `[label: ${entry.label ?? "(cleared)"}]`);

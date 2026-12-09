@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AssistantMessage, ToolResultMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import {
@@ -48,8 +51,8 @@ describe("session context edits", () => {
 			timestamp: Date.now(),
 		};
 		const resultId = session.appendMessage(result);
-		session.appendContextEdit(assistantId, null);
-		session.appendContextEdit(resultId, null);
+		session.appendContextEdit(assistantId, { kind: "omit" });
+		session.appendContextEdit(resultId, { kind: "omit" });
 
 		expect(session.getBranch().filter((entry) => entry.type === "message")).toHaveLength(3);
 		expect(session.buildSessionProjection().messages.map((message) => message.role)).toEqual(["user"]);
@@ -59,9 +62,9 @@ describe("session context edits", () => {
 	it("replaces only content and lets the latest edit win", () => {
 		const session = SessionManager.inMemory();
 		const targetId = session.appendMessage(assistant("original"));
-		session.appendContextEdit(targetId, { content: [{ type: "text", text: "first" }] });
-		session.appendContextEdit(targetId, null);
-		session.appendContextEdit(targetId, { content: [{ type: "text", text: "restored" }] });
+		session.appendContextEdit(targetId, { kind: "replace", content: [{ type: "text", text: "first" }] });
+		session.appendContextEdit(targetId, { kind: "omit" });
+		session.appendContextEdit(targetId, { kind: "replace", content: [{ type: "text", text: "restored" }] });
 
 		const projected = session.buildSessionProjection().messages[0];
 		expect(projected.role).toBe("assistant");
@@ -69,6 +72,64 @@ describe("session context edits", () => {
 		expect(text(projected)).toBe("restored");
 		expect(projected.usage.totalTokens).toBe(11);
 		expect(text((session.getEntry(targetId) as { message: AssistantMessage }).message)).toBe("original");
+	});
+
+	it("loads an edit stored by an older pi, where an omission was a null replacement", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "pi-context-legacy-"));
+		const path = join(dir, "session.jsonl");
+		const line = (entry: Record<string, unknown>) => JSON.stringify(entry);
+		try {
+			const lines = [
+				line({ type: "session", version: 3, id: "legacy01", timestamp: "2026-12-01T00:00:00.000Z", cwd: dir }),
+				line({
+					type: "message",
+					id: "msg00001",
+					parentId: null,
+					timestamp: "2026-12-01T00:00:01.000Z",
+					message: { role: "user", content: "request", timestamp: 1 },
+				}),
+				line({
+					type: "message",
+					id: "msg00002",
+					parentId: "msg00001",
+					timestamp: "2026-12-01T00:00:02.000Z",
+					message: assistant("dropped"),
+				}),
+				line({
+					type: "context_edit",
+					id: "edit0001",
+					parentId: "msg00002",
+					timestamp: "2026-12-01T00:00:03.000Z",
+					targetId: "msg00002",
+					replacement: null,
+				}),
+			];
+			await writeFile(path, `${lines.join("\n")}\n`);
+
+			const session = SessionManager.open(path);
+			expect(session.buildSessionProjection().messages.map((message) => message.role)).toEqual(["user"]);
+			expect(session.getEntry("edit0001")).toMatchObject({ kind: "omit" });
+			expect(session.getEntry("edit0001")).not.toHaveProperty("replacement");
+			expect(session.buildSessionContext().messages.map((message) => message.role)).toEqual(["user"]);
+		} finally {
+			await rm(dir, { recursive: true });
+		}
+	});
+
+	it("restores an omitted target to its original content", () => {
+		const session = SessionManager.inMemory();
+		session.appendMessage({ role: "user", content: "request", timestamp: Date.now() });
+		const assistantId = session.appendMessage(assistant("original"));
+		session.appendContextEdit(assistantId, { kind: "omit" });
+
+		expect(session.buildSessionProjection().messages.map((message) => message.role)).toEqual(["user"]);
+
+		session.appendContextEdit(assistantId, { kind: "restore" });
+
+		const messages = session.buildSessionProjection().messages;
+		expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+		expect(text(messages[1] as AssistantMessage)).toBe("original");
+		expect(session.getBranch().filter((entry) => entry.type === "context_edit")).toHaveLength(2);
 	});
 
 	it("normalizes string replacements for array-only assistant and tool-result roles", () => {
@@ -82,8 +143,11 @@ describe("session context edits", () => {
 			isError: false,
 			timestamp: Date.now(),
 		});
-		const assistantEditId = session.appendContextEdit(assistantId, { content: "assistant replacement" });
-		const resultEditId = session.appendContextEdit(resultId, { content: "result replacement" });
+		const assistantEditId = session.appendContextEdit(assistantId, {
+			kind: "replace",
+			content: "assistant replacement",
+		});
+		const resultEditId = session.appendContextEdit(resultId, { kind: "replace", content: "result replacement" });
 
 		expect(session.getEntry(assistantEditId)).toMatchObject({
 			replacement: { content: [{ type: "text", text: "assistant replacement" }] },
@@ -105,10 +169,10 @@ describe("session context edits", () => {
 	it("normalizes imported string replacements while projecting array-only roles", () => {
 		const session = SessionManager.inMemory();
 		const assistantId = session.appendMessage(assistant("original"));
-		const editId = session.appendContextEdit(assistantId, null);
+		const editId = session.appendContextEdit(assistantId, { kind: "omit" });
 		const edit = session.getEntry(editId);
 		if (edit?.type !== "context_edit") throw new Error("expected context edit");
-		edit.replacement = { content: "imported replacement" };
+		Object.assign(edit, { kind: "replace", replacement: { content: "imported replacement" } });
 
 		expect(session.buildSessionProjection().messages[0]).toMatchObject({
 			role: "assistant",
@@ -119,7 +183,7 @@ describe("session context edits", () => {
 	it("keeps edits branch-relative", () => {
 		const session = SessionManager.inMemory();
 		const targetId = session.appendMessage({ role: "user", content: "original", timestamp: Date.now() });
-		session.appendContextEdit(targetId, { content: "edited" });
+		session.appendContextEdit(targetId, { kind: "replace", content: "edited" });
 		expect(text(session.buildSessionProjection().messages[0] as { content: string })).toBe("edited");
 
 		session.branch(targetId);
@@ -150,7 +214,7 @@ describe("session context edits", () => {
 		session.appendMessage({ role: "user", content: "summarized", timestamp: Date.now() });
 		const retainedId = session.appendMessage({ role: "user", content: "original retained", timestamp: Date.now() });
 		session.appendCompaction("summary", retainedId, 100);
-		session.appendContextEdit(retainedId, { content: "edited retained" });
+		session.appendContextEdit(retainedId, { kind: "replace", content: "edited retained" });
 
 		expect(
 			session
@@ -202,20 +266,20 @@ describe("session context edits", () => {
 		const response = assistant("small answer");
 		response.usage = { ...response.usage, input: 10_000, totalTokens: 10_001 };
 		const assistantId = session.appendMessage(response);
-		session.appendContextEdit(largeUserId, null);
+		session.appendContextEdit(largeUserId, { kind: "omit" });
 
 		const editedEstimate = estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch());
 		expect(editedEstimate.usageTokens).toBe(0);
 		expect(editedEstimate.tokens).toBeLessThan(100);
 
-		session.appendContextEdit(assistantId, null);
+		session.appendContextEdit(assistantId, { kind: "omit" });
 		expect(estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch()).tokens).toBe(0);
 	});
 
 	it("uses assistant usage captured after the latest context edit", () => {
 		const session = SessionManager.inMemory();
 		const userId = session.appendMessage({ role: "user", content: "original", timestamp: Date.now() });
-		session.appendContextEdit(userId, { content: "edited" });
+		session.appendContextEdit(userId, { kind: "replace", content: "edited" });
 		const response = assistant("answer");
 		response.usage = { ...response.usage, input: 4_000, output: 100, totalTokens: 4_100 };
 		session.appendMessage(response);
@@ -230,7 +294,7 @@ describe("session context edits", () => {
 	it("does not reuse post-edit assistant usage after a later compaction", () => {
 		const session = SessionManager.inMemory();
 		const userId = session.appendMessage({ role: "user", content: "small input", timestamp: Date.now() });
-		session.appendContextEdit(userId, { content: "edited input" });
+		session.appendContextEdit(userId, { kind: "replace", content: "edited input" });
 		const response = assistant("answer");
 		response.usage = { ...response.usage, input: 50_000, output: 1, totalTokens: 50_001 };
 		session.appendMessage(response);
@@ -257,7 +321,7 @@ describe("session context edits", () => {
 		});
 		const userId = session.appendMessage({ role: "user", content: "ask", timestamp: Date.now() });
 		session.appendMessage(assistant("done"));
-		session.appendContextEdit(userId, { content: "ask" });
+		session.appendContextEdit(userId, { kind: "replace", content: "ask" });
 
 		expect(
 			estimateProjectedContextTokens(session.buildSessionProjection(), session.getBranch()).tokens,
@@ -274,8 +338,8 @@ describe("session context edits", () => {
 			timestamp: Date.now(),
 		});
 		const assistantId = session.appendMessage(assistant("answered original input"));
-		session.appendContextEdit(replacedUserId, { content: "NEW-INSTRUCTION ".repeat(100) });
-		session.appendContextEdit(assistantId, null);
+		session.appendContextEdit(replacedUserId, { kind: "replace", content: "NEW-INSTRUCTION ".repeat(100) });
+		session.appendContextEdit(assistantId, { kind: "omit" });
 		session.appendCustomEntry("bookkeeping", { source: "test" });
 
 		const preparation = prepareCompaction(session.getBranch(), {
@@ -311,7 +375,7 @@ describe("session context edits", () => {
 			timestamp: Date.now(),
 		});
 		const customId = session.appendCustomMessageEntry("temporary", "temporary context", false);
-		session.appendContextEdit(customId, null);
+		session.appendContextEdit(customId, { kind: "omit" });
 
 		const preparation = prepareCompaction(session.getBranch(), {
 			...DEFAULT_COMPACTION_SETTINGS,
@@ -328,7 +392,7 @@ describe("session context edits", () => {
 			timestamp: Date.now(),
 		});
 		const attemptId = session.appendMessage(assistant("failed attempt"));
-		session.appendContextEdit(attemptId, null);
+		session.appendContextEdit(attemptId, { kind: "omit" });
 		session.appendCustomEntry("bookkeeping", { source: "test" });
 
 		const preparation = prepareCompaction(session.getBranch(), {
@@ -349,7 +413,7 @@ describe("session context edits", () => {
 		const session = SessionManager.inMemory();
 		const omittedId = session.appendMessage({ role: "user", content: "OMIT-ME ".repeat(100), timestamp: Date.now() });
 		session.appendMessage(assistant("old answer ".repeat(100)));
-		session.appendContextEdit(omittedId, null);
+		session.appendContextEdit(omittedId, { kind: "omit" });
 		session.appendMessage({ role: "user", content: "keep", timestamp: Date.now() });
 		session.appendMessage(assistant("suffix"));
 
