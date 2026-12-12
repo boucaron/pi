@@ -106,7 +106,11 @@ import type { ModelRoute, ModelRouteRequest, VirtualModelDefinition } from "../v
 
 export type { ExecOptions, ExecResult } from "../exec.ts";
 export type { ContextEditInput } from "../session-manager.ts";
-export type { BuildSystemPromptOptions, NormalizedBuildSystemPromptOptions } from "../system-prompt.ts";
+export type {
+	BuildSystemPromptOptions,
+	NormalizedBuildSystemPromptOptions,
+	SystemPromptModel,
+} from "../system-prompt.ts";
 export type { AgentToolResult, AgentToolUpdateCallback, ToolExecutionMode };
 export type { AppKeybinding, KeybindingsManager } from "../keybindings.ts";
 

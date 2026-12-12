@@ -108,8 +108,14 @@ export function sameTransport(a: McpTransport, b: McpTransport): boolean {
 	}
 }
 
-/** What a make hands over: how the server is reached. */
-export const McpServerInput = obj({ transport: McpTransport });
+/**
+ * What a make hands over: how the server is reached, and the sign-in source it reaches it with (`source`, a name in
+ * `McpSignInSources`: only that source's plugin's server code makes one, at the source's address).
+ */
+export const McpServerInput = obj({ transport: McpTransport, source: opt(str({ min: 1, max: 200 })) });
+
+/** Version 1's make input: how the server is reached. */
+const McpServerInputV1 = obj({ transport: McpTransport });
 
 /** What a make hands over (see `McpServerInput`). */
 export type McpServerInput = Static<typeof McpServerInput>;
@@ -138,7 +144,7 @@ const McpServerV1 = mcpPlugin.thing("server", {
 			atLeast: editor,
 		},
 	},
-	input: McpServerInput,
+	input: McpServerInputV1,
 });
 
 /**
@@ -158,24 +164,34 @@ const McpServerV2 = McpServerV1.evolve(
 			.changeTick("edit", {
 				gives: ["read", "transport", "signedIn", "setTransport", "reconnect", "startSignIn", "signIn", "signOut"],
 			}),
-	{ input: McpServerInput },
+	{ input: McpServerInputV1 },
 );
 
-/**
- * An MCP server (see the file's head): version 3. Its state: how it is reached (`transport`, Edit's), the connection's
- * `status` and the tools the server listed last (`tools`, kept while it reconnects, emptied by a new transport; Read's),
- * their input and output JSON Schemas by tool name and what the server says of itself and its tools (`inputSchemas`,
- * `outputSchemas`, `instructions` from `initialize`, `""`: none; Use's: what a caller needs), whether a sign-in is kept
- * (`signedIn`, Edit's). Its methods: `setTransport`, `reconnect`, the sign-in (`startSignIn` starts the caller's, its
- * attempt their page follows; `signIn` keeps their finished one, started for this server at its address now;
- * `signOut` drops it) under Edit, `call` under Use. Version 3 added `instructions` and `outputSchemas`; older holders
- * are refused (a page from before reloads).
- */
-export const McpServerKind = McpServerV2.evolve((e) =>
+/** Version 3 of the MCP server: the server's `instructions` and its tools' `outputSchemas`, Use's. */
+const McpServerV3 = McpServerV2.evolve((e) =>
 	e
 		.addState("instructions", str())
 		.addState("outputSchemas", map(unknown()))
 		.changeTick("use", { gives: ["read", "inputSchemas", "outputSchemas", "instructions", "call"] }),
+);
+
+/**
+ * An MCP server (see the file's head): version 4. Its state: how it is reached (`transport`, Edit's), the connection's
+ * `status` and the tools the server listed last (`tools`, kept while it reconnects, emptied by a new transport; Read's),
+ * the sign-in source it reaches its address with (`source`: what it is signed in through, `null`: none; Read's), their
+ * input and output JSON Schemas by tool name and what the server says of itself and its tools (`inputSchemas`,
+ * `outputSchemas`, `instructions` from `initialize`, `""`: none; Use's: what a caller needs), whether a sign-in is
+ * kept (`signedIn`, Edit's). Its methods: `setTransport`, `reconnect`, the sign-in (`startSignIn` starts the caller's,
+ * its attempt their page follows; `signIn` keeps their finished one, started for this server at its address now;
+ * `signOut` drops it) under Edit, `call` under Use; a server with a source refuses a new transport and a sign-in.
+ * Version 4 added `source` (state and input); older holders are refused (a page from before reloads).
+ */
+export const McpServerKind = McpServerV3.evolve(
+	(e) =>
+		e
+			.addState("source", union([nul(), obj({ label: MessageSchema })]))
+			.changeTick("read", { gives: ["status", "tools", "source"] }),
+	{ input: McpServerInput },
 );
 
 /** The MCP server's sign-in flow's name (`CredentialFlows`, `sign-in-flow.ts`): the kind's. */

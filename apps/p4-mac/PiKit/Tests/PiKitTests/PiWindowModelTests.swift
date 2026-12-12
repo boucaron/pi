@@ -62,14 +62,14 @@ import WebKit
 	/// directory), is removed and `body`'s failure thrown again. Links to other sites go to `open`; none is expected by
 	/// default.
 	private func holding(
-		_ pi: TestPi, open: @escaping @MainActor (URL) -> Void = { Issue.record("opened \($0)") },
+		_ pi: TestPi, localPi: LocalPi? = nil, open: @escaping @MainActor (URL) -> Void = { Issue.record("opened \($0)") },
 		_ body: (Held) async throws -> Void
 	) async throws {
 		_ = NSApplication.shared
 		var failure: (any Error)?
 		// The model, its runs and its windows end with this block: nothing holds the page and its store after it.
 		do {
-			let held = Held(PiWindowModel(dataDirectory: pi.dataDirectory, open: open))
+			let held = Held(PiWindowModel(dataDirectory: pi.dataDirectory, localPi: localPi, open: open))
 			do { try await body(held) } catch { failure = error }
 			let all = [held] + held.others
 			for held in all { held.model.page.stopLoading() }
@@ -119,10 +119,10 @@ import WebKit
 
 	/// A model showing `pi` in a window of its own (`body` gets both), running until `body` returns (`holding`).
 	private func running(
-		_ pi: TestPi, open: @escaping @MainActor (URL) -> Void = { Issue.record("opened \($0)") },
+		_ pi: TestPi, localPi: LocalPi? = nil, open: @escaping @MainActor (URL) -> Void = { Issue.record("opened \($0)") },
 		_ body: (PiWindowModel, NSWindow) async throws -> Void
 	) async throws {
-		try await holding(pi, open: open) { held in
+		try await holding(pi, localPi: localPi, open: open) { held in
 			let window = testWindow()
 			held.attach(window)
 			held.run()
@@ -434,6 +434,52 @@ import WebKit
 			// The refused one is never removed by a check (Astra, review round 40): the turn asks about it once more.
 			#expect(pi.checks == [revoked, revoked])
 			#expect(try await signInAtStart(of: model) == token)
+		}
+	}
+
+	@Test func aStartOfThePiThatEndedEndsTheWindowsWaitForItAtOnce() async throws {
+		let pi = try TestPi()
+		defer { pi.close() }
+		let runtime = try StandInRuntime()
+		defer { runtime.done() }
+		// A Pi that is starting is no Pi to the window, and left to `p4 start`, which waits here until told.
+		pi.answerStarting(true)
+		runtime.touch(runtime.hold)
+		let localPi = runtime.localPi(.directory(pi.dataDirectory))
+		try await running(pi, localPi: localPi) { model, _ in
+			try await until("waiting for the Pi") { model.state == .waitingForPi }
+			localPi.startAsked()
+			try await until("p4 start runs") { localPi.state == .starting }
+			// Told after the window's model, in the same turn.
+			var atTheEnd: WindowState?
+			let follower = localPi.follow { if case .started = $0 { atTheEnd = model.state } }
+			defer { localPi.unfollow(follower) }
+			pi.answerStarting(false)
+			try FileManager.default.removeItem(at: runtime.hold)
+			try await until("the start ended") { localPi.state == .started }
+			#expect(atTheEnd == .connecting, "the window asks at once, not after its second's wait")
+			try await until("the Pi's page loaded") { !model.page.isLoading && model.page.url?.path() == "/" }
+		}
+	}
+
+	@Test func theWaitAStartEndedEarlyCountsNoMore() async throws {
+		// Astra, review round 1: the ended wait's second ended the next wait too, and two asked in turn from then on.
+		let pi = try TestPi()
+		defer { pi.close() }
+		let runtime = try StandInRuntime()
+		defer { runtime.done() }
+		// The Pi stays "starting" after the start ended: the window asks, finds none, and waits again.
+		pi.answerStarting(true)
+		let localPi = runtime.localPi(.directory(pi.dataDirectory))
+		try await running(pi, localPi: localPi) { model, _ in
+			try await until("waiting for the Pi") { model.state == .waitingForPi }
+			localPi.startAsked()
+			try await until("the start ended") { localPi.state == .started }
+			let asked = pi.channel.requests.count
+			let since = ContinuousClock.now
+			// One wait between two asks: four more asks take three seconds at least; two waits in turn, half that.
+			try await until("four more asks") { pi.channel.requests.count >= asked + 4 }
+			#expect(ContinuousClock.now - since >= .milliseconds(2900), "one wait for the Pi at a time")
 		}
 	}
 

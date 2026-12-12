@@ -14,9 +14,15 @@
 - Added the `contextPruning` setting: the `context` tool's `list` output gains a prune nudge once the context passes a fraction of the compaction threshold (`0.75` by default) or a fixed token budget, tunable with `contextPruning.enabled`, `contextPruning.fraction`, and `contextPruning.tokens` ([docs/settings.md](docs/settings.md))
 - Added `pi.appendContextEdit(targetId, edit)`, which omits (`{ kind: "omit" }`), replaces (`{ kind: "replace", content }`), or restores (`{ kind: "restore" }`) one earlier model-visible entry on the active branch and returns the edit's entry id ([docs/extensions.md#piappendcontextediteditid-edit](docs/extensions.md#piappendcontextediteditid-edit))
 
+### Changed
+
+- The system prompt now names the model it is sent to in a `model` section, which follows model switches. Without it, Qwen4 35B A3B skipped reasoning on about half of its agent turns.
+- Radius now defaults to `deepseek-v4.1-flash`; the `balanced` virtual model was retired.
+
 ### Fixed
 
 - Fixed the exported session header (`/export`, `/share`, `--export`) to count the same token and cost usage as `/session`: tool results, cache warming, compactions and branch summaries, not only assistant replies ([#12762](https://github.com/earendil-works/pi/issues/12762), [#12763](https://github.com/earendil-works/pi/pull/12763) by [@acmerfight](https://github.com/acmerfight))
+- Fixed `pi update` on Bun global installs resetting a launcher edited to run pi on Bun (`#!/usr/bin/env bun`) back to Node; the update now keeps the Bun shebang
 
 ## [1.9.0] - 2026-12-09
 
