@@ -38,9 +38,14 @@ export const contextSchema = Type.Object({
 			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text across items",
 	}),
 	targets: Type.Optional(
-		Type.Array(Type.String({ description: "Entry id from context list, for actions omit and restore" }), {
-			minItems: 1,
-		}),
+		Type.Array(
+			Type.String({
+				description: `Entry ids from context list; required for omit and restore. omit takes up to ${MAX_OMIT_TARGETS}, restore up to ${MAX_RESTORE_TARGETS}. omit and restore act on whole attempts: naming a tool-result or assistant entry drops (or restores) its assistant entry and all of its tool results`,
+			}),
+			{
+				minItems: 1,
+			},
+		),
 	),
 	target: Type.Optional(Type.String({ description: "Entry id from context list, for action replace" })),
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
@@ -50,7 +55,7 @@ export const contextSchema = Type.Object({
 	size: Type.Optional(
 		Type.Integer({
 			minimum: 1,
-			description: `Most items a list prints, oldest first, at most ${MAX_LIST_ITEMS}`,
+			description: `Most items a list prints, oldest first, at most ${MAX_LIST_ITEMS}; required for list`,
 		}),
 	),
 	includeOmitted: Type.Optional(Type.Boolean({ description: "Also print omitted items; default false" })),
@@ -111,6 +116,7 @@ export function createContextToolDefinition(
 			`Call ${CONTEXT_TOOL_NAME} with action "size" when you only need the current token usage; it costs far less than the item list.`,
 			`Call ${CONTEXT_TOOL_NAME} with action "list" and a size to get entry ids before omitting or replacing; pass includeOmitted to list items you omitted earlier.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
+			`omit and restore act on whole attempts: naming one entry of an attempt drops (or restores) the assistant entry and all its tool results, not just that entry`,
 			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
 			`Use action "restore" on ids you omitted when you need their content again; it adds tokens back, and cannot bring back anything a compaction summarized away.`,
 			`Never edit the items of the request that is running now.`,
