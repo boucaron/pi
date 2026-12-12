@@ -14,8 +14,14 @@ import { MAX_SEARCH_MATCHES, type SearchHit, searchItems } from "./search.ts";
 
 export const CONTEXT_TOOL_NAME = "context";
 
-/** Most targets one call may name, so one call cannot rewrite the whole context. */
-export const MAX_TARGETS_PER_CALL = 20;
+/** Most targets one `omit` call may name, so one call cannot drop the whole context. Each target expands to its attempt group, so the entries edited can be more. */
+export const MAX_OMIT_TARGETS = 128;
+
+/** Most targets one `restore` call may name: a restore puts tokens back, so it stays far below omit. */
+export const MAX_RESTORE_TARGETS = 32;
+
+/** Most items one `list` call prints, whatever `size` asks for. */
+export const MAX_LIST_ITEMS = 32;
 
 /** Longest replacement text one edit may carry. */
 export const MAX_REPLACEMENT_CHARS = 10_000;
@@ -40,8 +46,13 @@ export const contextSchema = Type.Object({
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
 	query: Type.Optional(Type.String({ description: "Text to look for, for action search" })),
 	// Required for list (checked in execute, the schema cannot say "required per action"), so the list
-	// output is bounded by the count the model itself names.
-	size: Type.Optional(Type.Integer({ minimum: 1, description: "Most items a list prints, oldest first" })),
+	// output is bounded by the count the model itself names, and by MAX_LIST_ITEMS above that.
+	size: Type.Optional(
+		Type.Integer({
+			minimum: 1,
+			description: `Most items a list prints, oldest first, at most ${MAX_LIST_ITEMS}`,
+		}),
+	),
 	includeOmitted: Type.Optional(Type.Boolean({ description: "Also print omitted items; default false" })),
 });
 
@@ -117,8 +128,11 @@ export function createContextToolDefinition(
 
 			const edit = editOf(params);
 			const targets = edit.action === "replace" ? [edit.target] : edit.targets;
-			if (targets.length > MAX_TARGETS_PER_CALL) {
-				throw new Error(`At most ${MAX_TARGETS_PER_CALL} targets per call, got ${targets.length}`);
+			const limit = targetLimit(edit);
+			if (targets.length > limit) {
+				throw new Error(
+					`At most ${limit} targets per call, got ${targets.length}; split the rest into another call`,
+				);
 			}
 			const unknown = targets.filter((target) => !view.entryById.has(target));
 			if (unknown.length > 0) throw new Error(`Unknown entry ids: ${unknown.join(", ")}`);
@@ -153,6 +167,18 @@ type ContextEdit =
 	| { action: "omit"; targets: readonly string[] }
 	| { action: "restore"; targets: readonly string[] }
 	| { action: "replace"; target: string; content: string };
+
+/** The target cap of one edit call: omit drops a large batch, restore costs tokens back, and replace carries one target. */
+function targetLimit(edit: ContextEdit): number {
+	switch (edit.action) {
+		case "omit":
+			return MAX_OMIT_TARGETS;
+		case "restore":
+			return MAX_RESTORE_TARGETS;
+		case "replace":
+			return 1;
+	}
+}
 
 /** The cross-field rules the flat schema cannot express: omit and restore need targets, replace needs target and content. Tool arguments are wire input, so they are checked here. */
 function editOf(params: ContextToolParams): ContextEdit {
@@ -228,9 +254,11 @@ function listResult(
 ): ContextToolResult {
 	const shown = includeOmitted === true ? [...view.items] : view.items.filter((item) => item.state !== "omitted");
 	const hidden = includeOmitted !== true && view.items.length > shown.length ? view.items.length - shown.length : 0;
+	const limit = Math.min(size, MAX_LIST_ITEMS);
 	const notes: string[] = [];
 	if (hidden > 0) notes.push(`${itemCount(hidden)} omitted, not listed; pass includeOmitted to list them.`);
-	if (shown.length > size) notes.push(`Showing the first ${size} of ${shown.length} items.`);
+	if (size > MAX_LIST_ITEMS) notes.push(`A list prints at most ${MAX_LIST_ITEMS} items.`);
+	if (shown.length > limit) notes.push(`Showing the first ${limit} of ${shown.length} items.`);
 	const lines =
 		shown.length === 0
 			? notes.length > 0
@@ -239,7 +267,7 @@ function listResult(
 			: [
 					"Context items:",
 					...shown
-						.slice(0, size)
+						.slice(0, limit)
 						.map(
 							(item) =>
 								`${item.id} ${itemLabel(item)} [${item.state}] ${item.tokens} tokens | ${item.preview || "(empty)"}`,

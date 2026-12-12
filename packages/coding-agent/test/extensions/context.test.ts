@@ -9,8 +9,10 @@ import {
 	type ContextToolDetails,
 	type ContextToolParams,
 	createContextToolDefinition,
+	MAX_LIST_ITEMS,
+	MAX_OMIT_TARGETS,
 	MAX_REPLACEMENT_CHARS,
-	MAX_TARGETS_PER_CALL,
+	MAX_RESTORE_TARGETS,
 } from "../../src/extensions/context/tool.ts";
 
 /** Zero usage keeps the token estimates content-based, so an edit's effect on tokens is observable. */
@@ -179,6 +181,19 @@ describe("context tool edits", () => {
 		expect(text).toContain("Showing the first 5 of 12 items.");
 		// Total line, item header, five item lines, the notice.
 		expect(text.split("\n").length).toBe(8);
+	});
+
+	it("caps the list below a size above the cap and says so", async () => {
+		const items = MAX_LIST_ITEMS + 5;
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < items; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: items });
+
+		expect(text).toContain(`A list prints at most ${MAX_LIST_ITEMS} items.`);
+		expect(text).toContain(`Showing the first ${MAX_LIST_ITEMS} of ${items} items.`);
+		// Total line, item header, capped item lines, the two notices.
+		expect(text.split("\n").length).toBe(MAX_LIST_ITEMS + 4);
 	});
 
 	it("hides omitted items unless the call asks for them", async () => {
@@ -416,11 +431,22 @@ describe("context tool edits", () => {
 		);
 	});
 
-	it("caps the targets of one call", async () => {
+	it("caps the targets of one omit call above the restore cap", async () => {
 		const sessionManager = createSession();
-		const targets = Array.from({ length: MAX_TARGETS_PER_CALL + 1 }, (_, index) => `dead${index}`);
+		const targets = Array.from({ length: MAX_OMIT_TARGETS + 1 }, (_, index) => `dead${index}`);
 
-		await expect(execute(sessionManager, { action: "omit", targets })).rejects.toThrow(/At most 20 targets per call/);
+		await expect(execute(sessionManager, { action: "omit", targets })).rejects.toThrow(
+			new RegExp(`At most ${MAX_OMIT_TARGETS} targets per call`),
+		);
+	});
+
+	it("caps the targets of one restore call well below omit", async () => {
+		const sessionManager = createSession();
+		const targets = Array.from({ length: MAX_RESTORE_TARGETS + 1 }, (_, index) => `dead${index}`);
+
+		await expect(execute(sessionManager, { action: "restore", targets })).rejects.toThrow(
+			new RegExp(`At most ${MAX_RESTORE_TARGETS} targets per call`),
+		);
 	});
 
 	it("searches item text case-insensitively and marks the match", async () => {
