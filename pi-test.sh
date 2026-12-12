@@ -3,16 +3,38 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Check for --no-env flag
+# --no-env strips API keys; --directory DIR runs pi in DIR instead of the caller's cwd
 NO_ENV=false
+DIRECTORY=""
 ARGS=()
-for arg in "$@"; do
-  if [[ "$arg" == "--no-env" ]]; then
-    NO_ENV=true
-  else
-    ARGS+=("$arg")
-  fi
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-env)
+      NO_ENV=true
+      shift
+      ;;
+    --directory)
+      if [[ $# -lt 2 ]]; then
+        echo "Error: --directory needs a path" >&2
+        exit 1
+      fi
+      DIRECTORY="$2"
+      shift 2
+      ;;
+    *)
+      ARGS+=("$1")
+      shift
+      ;;
+  esac
 done
+
+if [[ -n "$DIRECTORY" ]]; then
+  if [[ ! -d "$DIRECTORY" ]]; then
+    echo "Error: --directory '$DIRECTORY' is not a directory" >&2
+    exit 1
+  fi
+  cd "$DIRECTORY"
+fi
 
 if [[ "$NO_ENV" == "true" ]]; then
   # Unset API keys (see packages/ai/src/env-api-keys.ts)
