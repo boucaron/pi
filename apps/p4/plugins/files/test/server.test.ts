@@ -2,10 +2,13 @@
 // the process's `P4_LOCAL_PI_ENV` picks (the gates run this file in both). Pins: the machine rule on every member and
 // on the route (a person with Use is let in; Use withheld refuses with the rule's message; Use withdrawn while held
 // ends the hold and a running download); never anyone but a person; Pi's data folder listed, read, searched, completed
-// and downloaded like any other, also through a link; a search's files relative to its folder (ERNDL-710); a folder's entries folders first, then by
-// name, a page at a time; a file read as text up to the limit, else only its size; the home folder; the route's ranges,
-// its single-use URL (signed in as the calling sign-in, for its file only), one asked to last an hour serving every
-// request (a player's ranged reads), media typed by its name and everything else as bytes, its 400 and 404.
+// and downloaded like any other, also through a link; a search's files relative to its folder (ERNDL-710); a folder's
+// entries folders first, then by name, a page at a time; a file read as text up to the limit, else only its size; the
+// home folder; the route's ranges, its single-use URL (signed in as the calling sign-in, for its file only), one asked
+// to last an hour serving every request (a player's ranged reads), media typed by its name and everything else as
+// bytes, its 400 and 404; the page route: an HTML file inline under a CSP of its own (sandboxed, its styles only,
+// framed by the page's origin), signed in by the address `page` answers for every request within the hour, `page`
+// refused for a file that isn't HTML and the route's 404 for one.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -15,26 +18,21 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
-	type FileEntry,
-	Files,
-	type FilesCursor,
 	type Host,
 	isChordError,
-	type MachineId,
 	type P4Principal,
 	type Reference,
 	type SignInId,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { OneThing, SignIns } from "@earendil-works/p4/v1/server";
-import { person, type TestServer, testServer } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { NO_PARENT } from "../../things/tables.ts";
-import { BY, type Person, refused } from "../../things/test/kind-server.ts";
-import { downloadPath, FILES_PAGE, FILES_TEXT_MAX } from "../contract.ts";
+import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { OneThing } from "@earendil-works/p4/v1/server";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+import { person, refused, type TestServer, testServer, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { BY, type Person } from "../../../test/things/kind-server.ts";
+import { FILES_PAGE, FILES_TEXT_MAX, type FileEntry, Files, type FilesCursor } from "../contract.ts";
+import { downloadPath, pagePath } from "../own.ts";
 
 let server: TestServer;
 /** Pi's workspace. */
@@ -47,8 +45,8 @@ let dir: string;
 beforeEach(async () => {
 	server = await testServer({}, context);
 	await server.host.root(async (ctx) => {
-		const things = await ctx.get(ThingsStore, {});
-		pi = (await things.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+		const things = await thingsStore(server.host, ctx);
+		pi = things.pi;
 		const one = await ctx.get(OneThing, { kind: ThisDevice.name });
 		// This device's one thing implements the machine interface.
 		device = (await until(one.thing, (thing) => thing !== "", within("This device", ctx))) as MachineId;
@@ -67,7 +65,7 @@ const someone = (name = "Ann") => person(server, { name, in: [pi] }, context);
 /** Gives `who` Use on This device in Pi (Participant there), or only Read (Viewer: no Use). */
 async function use(who: P4Principal & { kind: "person" }, gives: boolean): Promise<void> {
 	await server.host.root(async (ctx) => {
-		const things = await ctx.get(ThingsStore, {});
+		const things = await thingsStore(server.host, ctx);
 		const party = { kind: "person", person: who.person } as const;
 		const role = gives ? "participant" : "viewer";
 		await things.setRole({ workspace: pi, thing: device, party, role, source: BY, by: BY }, ctx);
@@ -428,5 +426,44 @@ describe("the download route", () => {
 		const auth = { authorization: `Bearer ${server.token(await someone())}` };
 		assert.equal((await get(`/x/pi.files/download/${pi}/${"m".repeat(201)}/a.txt`, auth)).status, 400);
 		assert.equal((await get(route(join(dir, "missing")), auth)).status, 404);
+	});
+});
+
+describe("the page route", () => {
+	it("shows an HTML file inline, sandboxed under a CSP of its own, framed only by the page's origin", async () => {
+		await writeFile(join(dir, "page.html"), "<p>hi</p>");
+		const ann = await signedIn(await someone());
+		const { url } = await as(ann, (files, ctx) => files.page({ path: join(dir, "page.html") }, ctx));
+		assert.match(url, /^\/x\/pi\.files\/page\//);
+		const shown = await get(url);
+		assert.equal(shown.status, 200);
+		assert.equal(await shown.text(), "<p>hi</p>");
+		assert.equal(shown.headers.get("content-type"), "text/html");
+		assert.match(shown.headers.get("content-disposition") ?? "", /^inline;/, "shown inline, which Chord sandboxes");
+		const csp = shown.headers.get("content-security-policy") ?? "";
+		assert.match(csp, /(^|; )default-src 'none'(;|$)/);
+		assert.match(csp, /(^|; )style-src 'unsafe-inline'(;|$)/);
+		assert.match(csp, /(^|; )frame-ancestors 'self'(;|$)/);
+		assert.match(csp, /; sandbox$/, "no scripts, forms or popups; an origin of its own");
+		assert.doesNotMatch(csp, /script-src/, "no script source");
+		assert.equal(shown.headers.get("x-frame-options"), "SAMEORIGIN");
+		assert.equal(shown.headers.get("x-content-type-options"), "nosniff");
+		assert.equal((await get(url)).status, 200, "a frame loads it again when it moves");
+	});
+
+	it("is refused for a file that isn't HTML, by `page` and by the route", async () => {
+		await writeFile(join(dir, "a.txt"), "hello");
+		const ann = await signedIn(await someone());
+		await assert.rejects(
+			as(ann, (files, ctx) => files.page({ path: join(dir, "a.txt") }, ctx)),
+			(error) => isChordError(error) && error.code === "invalid",
+			"`page` shows only HTML",
+		);
+		const auth = { authorization: `Bearer ${server.token(await someone())}` };
+		assert.equal(
+			(await get(pagePath(pi, device, join(dir, "a.txt")), auth)).status,
+			404,
+			"the page route shows only HTML",
+		);
 	});
 });

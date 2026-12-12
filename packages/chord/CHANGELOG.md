@@ -2,6 +2,36 @@
 
 ## [Unreleased]
 
+### Added
+
+- `HostError` kind `reload_step_failed { step, name, error }`: a step of a reload after its commit (`undeclared`: reporting a registry with contributions and no provider; `wake`: waking a request) threw on one item ([ERNDL-1726 Chord: a reload never rejects halfway after its commit: the steps after the fates are contained](https://linear.app/earendil/issue/ERNDL-1726)).
+
+### Fixed
+
+- A call on an admitted object whose write went through answers with its result whatever the change of the caller's admission that write (or another at the same moment) brings: another value, a failed source or a denial (a manager's removal of the group that gave them Share), here and over a link. A commit under the call that passed the seal fence (into the store's step, or adopted in memory; also one of a call it made on the same host) marks it committed, and the seal passes it by. Before, it was rejected `unavailable` ("its admission changed") or `forbidden/revoked`, and a retry wrote again. A call that did not commit is rejected as before. Until its answer settles, the object's end still ends such a spared call, and a reload ends it once its sealed attempt's drain is over, so one that finishes within the drain answers; its caller can cancel it meanwhile; a denial or a failure of the object's next instance does not end it. A linked abort's first cause stays its cause (`abortFrom`) ([ERNDL-1721 A make that commits answers "its admission changed" when it removes the caller's own make tick](https://linear.app/earendil/issue/ERNDL-1721)).
+- A reload decides each object's fate when it starts, not at staging: an object an earlier fate of the same commit moved (an admitted object whose admission's source an `end` fate removed: rebuilt, or ended while it lingered) is retried or reported `ended`, where its restart threw `Cannot read properties of undefined (reading 'beginDrain')` and left every object restarted before it in that commit without a successor until the process restarted. An app callback inside a fate's start (a routine's or an opener's abort listener, a holder told) that releases the last hold ends the object for good: its restart or retry starts nothing, and its old natives close once. A throw in one fate's start is contained: reported `object_failed`, its object removed and reported `ended`, every other fate started and every restart's successor too. An object ended while its restart waited for its successor no longer keeps its old attempt open up to the reload drain bound, and one ended by an app callback at the start of its restart waits for its running methods before its natives close. A dependency held only by an old attempt no longer ends between two reloads (a second reload while the first one's old attempt still drains) or while the successor's admission waits: it is let go once the last successor's factory bound its requests ([ERNDL-1725 Chord: a throw in a reload's commit leaves restarted objects without a live instance until the process restarts](https://linear.app/earendil/issue/ERNDL-1725)).
+- A reload no longer rejects halfway after its commit: the steps after it (reporting registries with contributions and no provider, starting the host-lifetime objects of new types, waking the requests waiting for the names it serves) are contained per item, as its fates are. A throw on one item is reported (`object_failed` for a new host-lifetime object, `reload_step_failed` for the others) and the others still run; a new host-lifetime object made before the throw is removed and stays absent until a request, the next reload or a process restart starts it, a request whose wake threw lets go of what it took and ends with the error, and an `onError` that closes the host stops the reload from starting further objects ([ERNDL-1726 Chord: a reload never rejects halfway after its commit: the steps after the fates are contained](https://linear.app/earendil/issue/ERNDL-1726)).
+
+## [1.10.0] - 2026-12-11
+
+### Breaking Changes
+
+- A build refuses another path of a host package's package than the kind lists (`react-dom/client` where `react-dom` is a host package, `@base-ui/react/menu` beside `@base-ui/react/accordion`), from the plugin's files and from its packages alike: bundled, it was a second copy beside the host's, with its own React contexts and module state. The error names the paths the app shares; the app adds another to a kind's host packages ([ERNDL-1704 Plugins' public API: list everything p4 exports in /v1*, trim what shouldn't be public](https://linear.app/earendil/issue/ERNDL-1704)).
+
+### Added
+
+- Files an app's API publishes (`AppApi.files`: the API package's directory, its own modules, the build's conditions): an import of a subpath of a listed API version that is none of its modules (`@acme/app/v3/notes`, `@acme/app/v3/web/notes`) resolves from the API package through its `package.json` `exports` and is inlined as a copy, recorded in `copied` and `inputs` like a file of the plugin's root, so an edit of it rebuilds every importer, a plugin of another root or a single-file plugin too (the copied files' own relative imports are the API's). The version rules hold for it (one version per facet); a module of the API another kind hosts is still refused ([ERNDL-1704 Plugins' public API: list everything p4 exports in /v1*, trim what shouldn't be public](https://linear.app/earendil/issue/ERNDL-1704)).
+
+## [1.9.1] - 2026-12-10
+
+### Breaking Changes
+
+- A page's base bundle is an ES module: `pageScripts` writes `<script type="module" src="…/base.<hash>.js">` (after the deferred plugins' script, which still runs first) and `PageAssets` has `preload`, the shared chunks the script imports, written as `<link rel="modulepreload">`. An app writing its own tags loads `script` as a module and preloads `preload`; a static page built offline loads its one script as a module. A fully dynamic `import(x)` anywhere a page's base bundles, in a package it imports too, and a literal `import()` of a file that does not resolve (also one whose failure the code catches) are now build errors naming their file and line (both built before, left as runtime imports).
+
+### Added
+
+- Lazy page modules: a literal `import("…")` in a page's base code is a chunk of its own under `/_chord/web/lazy/`, named by its content and served forever, fetched at the first call and sharing the script's modules (one React), allowed by the page's CSP; its CSS is in the base's stylesheet, and its inputs are in `BaseInputs`, so an edit answers restart needed. A template or conditional target is bundled as every file it matches, each an input (a file added later needs a restart). A module that needs another's side effect imports it itself: esbuild runs shared modules before the script's own code. A failed chunk load stays failed in that page until a reload. The script is a module of its own importing the app's entry, which runs also under `"sideEffects": false`; a chunk importing the entry back imports a chunk of its code. Plugins still have no `import()`, and a terminal's base inlines it (`BaseBundle.preload`, the route `GET /_chord/web/lazy/:file`).
+
 ## [1.9.0] - 2026-12-09
 
 ### Breaking Changes

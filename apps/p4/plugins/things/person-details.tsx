@@ -1,13 +1,14 @@
 // `PersonDetails` and `PersonName` (target §10, §18; the tokens are `/v1/web`'s): a person's name and details as they
 // and the owners see them, on the person page and on `/me`, on the Settings frame's rows. `PersonName`: their name as
 // the head's title, renamed in place by themself (`renamePerson`, given by the tick `rename`). `PersonDetails`: their
-// groups, one row per group (its rows joined by id), each with who manages it and how they came in; for an owner
-// reading another person, their roles by place above and their sign-ins with End sign-ins and Remove from this Pi
+// groups, one row per group (its rows joined by id), each with who manages it and how they came in, opening the group's
+// page at its home (the row's `home`: its managing workspace, else Pi, whether or not they are present there); for an
+// owner reading another person, their roles by place above and their sign-ins with End sign-ins and Remove from this Pi
 // below (`person-manage.tsx`). The owner flag is everyone's to see, so the pages' heads say it ("Owner"), not this
-// part. Both hold `Person` only for the person
-// themself or an owner (`useMe`), whom it admits, and draw nothing for anyone else.
+// part. Both hold `Person` only for the person themself or an owner (`useMe`), whom it admits, and draw nothing for
+// anyone else.
 
-import { type PersonId, type Reference, withTicks } from "@earendil-works/p4/v1";
+import { type Person, type PersonGroup, type PersonId, type Reference, withTicks } from "@earendil-works/p4/v1";
 import {
 	GroupIcon,
 	RowHeading,
@@ -17,13 +18,13 @@ import {
 	useMe,
 	useMessages,
 	usePerson,
+	useViewHost,
 	useWatch,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import type { ReactNode } from "react";
 import { page } from "./page-messages.ts";
 import { type Joined, joinedBy, type PeopleTexts, useManagingWorkspace, usePeopleTexts } from "./people-lines.ts";
-import type { Person, PersonGroup } from "./person.ts";
 import { PersonActs, PersonRoles, useSignInsByPerson } from "./person-manage.tsx";
 import { TitleInPlace } from "./title-in-place.tsx";
 
@@ -120,14 +121,17 @@ function Managed({ id, groups }: { readonly id: PersonId; readonly groups: React
 	);
 }
 
-/** One of the person's groups: its name, who manages it and how they came in. */
+/** One of the person's groups: its name, who manages it and how they came in; it opens the group's page at its home. */
 function GroupRow({ joined, texts }: { readonly joined: Joined<PersonGroup>; readonly texts: PeopleTexts }) {
+	const host = useViewHost();
 	const workspace = useManagingWorkspace(joined.row.managedBy);
+	const { group, home } = joined.row;
 	return (
 		<ValueRow
-			data={{ "data-things-person-group": joined.row.group }}
+			data={{ "data-things-person-group": group }}
 			Icon={GroupIcon}
 			label={joined.row.name}
+			onChoose={() => host.openTarget({ kind: "group", workspace: home, group })}
 			value={`${texts.manager(joined.row.managedBy, workspace)} · ${texts.sources(joined.sources)}`}
 		/>
 	);

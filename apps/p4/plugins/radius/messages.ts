@@ -1,8 +1,8 @@
 // The Radius plugin's texts people see: the sign-in's, the Radius machine's and the model provider's titles and ticks,
-// the Radius thing's Settings (the sign-in, the owner's machines and adding one, the models' and tools' switches), its
-// MCP server's sign-in source, a Radius machine's Settings, and what
-// a failed sign-in, refresh, request, connection or model request says. Imported by the contract and by every facet
-// that renders.
+// the Radius thing's Settings (the sign-in, the owner's machines and adding one, the models' and tools' switches, the
+// registration with Radius and its link), its MCP server's sign-in source, the sign-in through Radius's page, a Radius
+// machine's Settings, what a failed sign-in, refresh, request, connection or model request says, and why a machine
+// can't forward a port. Imported by the contract and by every facet that renders.
 
 import { radiusPlugin } from "./plugin.ts";
 
@@ -113,5 +113,36 @@ export const messages = radiusPlugin.messages({
 			"The machine isn't connected to Radius: it is off or asleep, or its pi-env agent isn't running. Start it, then try again.",
 		machineRemoved: "The machine was removed from Radius: enroll it again, or delete this thing.",
 		connectFailed: "Couldn't connect to the machine through Radius: the details say what went wrong.",
+		remote: "Remote access",
+		remoteSwitch: "Register this Pi with Radius",
+		remoteHint:
+			"This Pi shows in your Pis at Radius, and you open it there from anywhere, signed in as you. Only you: nobody else gets in through Radius.",
+		remoteStatus: "Link",
+		remoteOff: "Off",
+		remoteConnecting: "Connecting…",
+		remoteConnected: "Connected",
+		remoteRetrying: "Retrying",
+		remoteOpen: "Open at Radius",
+		ownerOnlyRemote: "Only an owner may register this Pi with Radius: it opens the Pi to the owner's Radius account.",
+		remoteFailed: "Radius refused this Pi's link: the details say what it answered.",
+		remoteNotEnabled:
+			"Radius hasn't enabled Pis for this account yet. Ask your Radius administrator; this Pi tries again meanwhile.",
+		remoteTaken:
+			"Another Pi with this registration is connected to Radius (a copy of this Pi's data?). This Pi connects once it leaves.",
+		remoteRateLimited: "This Pi connected to Radius too often. It tries again in a minute.",
+		remoteLost: "The link to Radius was lost. This Pi connects again.",
+		remoteSignIn: "Radius",
+		remoteSigningIn: "Signing in…",
+		remoteSignInFailed: "Radius couldn't sign you in to this Pi. Reload to try again.",
+		// This device's port forwards, carried on the link.
+		forwardsSignedOut:
+			"This Pi isn't signed in to Radius: an owner signs it in on the Radius thing's Settings, in Global, to forward ports.",
+		forwardsRemoteOff:
+			"Remote access is off: an owner turns on Register this Pi with Radius under Remote access, in the Radius thing's Settings, to forward this device's ports.",
+		noForward: "This port forward is gone.",
+		tooManyForwards: (count: number) => `This device has ${count} port forwards already: close one first.`,
+		ownPort: (port: number) => `Port ${port} is this Pi's own: it is never forwarded.`,
+		forwardsFailed: "Couldn't reach the machine's port forwards: the details say what went wrong.",
+		machineNoForwards: "This machine's Radius agent (pi-env) is too old to forward ports: update it on the machine.",
 	},
 });

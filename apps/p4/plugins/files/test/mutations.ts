@@ -1,14 +1,17 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the files plugin's rules: the machine rule's admission,
-// people only, a download's address signed in as the caller, a
-// start without a location, a folder's order and pages, what reads as text, a download ended when Use goes, a tool
-// card's path placed in the session's location, and the upload's rules (ended when Use goes, its temp file removed,
-// its name checked, a replace asked first), the pickers' (ERNDL-1438), the pane's tree and uploads (ERNDL-1598: a
-// drop on a folder, More, an expand read, Retry, the bytes through `sendFile`), and the `file` mention type's (ERNDL-710:
-// the search's bounds and cancellation, an expansion's machine rule, links and image bytes, the
-// subject's addressable path, the one location read, the chip's side pane and its absence, one search per settled
-// query; the `@` path completion's: a step's bound and order, what a path query is, its labels, "Mention
-// this folder" first, a folder picked going on inside it). Its pane and picker cases need
-// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`. Run by hand (through `heavy.sh test`), not by `npm test`:
+// people only, a download's address signed in as the caller, a start without a location, a folder's order and pages,
+// what reads as text, a download ended when Use goes, a tool card's path placed in the session's location, and the
+// upload's rules (ended when Use goes, its temp file removed, its name checked, a replace asked first), the pickers'
+// (ERNDL-1438), the pane's tree and uploads (ERNDL-1598: a drop on a folder, More, an expand read, Retry, the bytes
+// through `sendFile`), and the `file` mention type's (ERNDL-710: the search's bounds and cancellation, an expansion's
+// machine rule, links and image bytes, the subject's addressable path, the one location read, the chip's side pane and
+// its absence, one search per settled query; the `@` path completion's: a step's bound and order, what a path query is,
+// its labels, "Mention this folder" first, a folder picked going on inside it; the scopes': another place's labels, no
+// path completed there, a file's chip adding no scope; a mention on another machine read there with its note, or why
+// not); the viewers' (ERNDL-1659: a page sandboxed under a CSP of its own without scripts, only HTML shown as a page, a
+// frame that runs nothing, no text tab beside bytes, a preview in place only for a file a viewer lists, the PDF
+// viewer's absence said, a file opened in the File pane). Its pane and picker cases need `P4_BROWSER_TESTS=1` and
+// `CHROMIUM_BIN`. Run by hand (through `heavy.sh test`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/files/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -29,9 +32,82 @@ const OPEN = [`${F}/test/file-open.test.ts`];
 const COMPLETE = [`${F}/test/complete.test.ts`];
 const PATHS = [`${F}/test/path-completion.test.ts`];
 const SOURCE = [`${F}/test/file-source.test.ts`];
+const VIEWERS = [`${F}/test/viewer-pick.test.ts`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1659: a page shows sandboxed",
+		file: `${F}/download.ts`,
+		find: "inline: true,",
+		replace: "",
+		tests: SERVER,
+		fails: "shown inline, which Chord sandboxes",
+	},
+	{
+		rule: "ERNDL-1659: a page's CSP names no script source",
+		file: `${F}/download.ts`,
+		find: `"default-src 'none'; style-src 'unsafe-inline';`,
+		replace: `"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline';`,
+		tests: SERVER,
+		fails: "no script source",
+	},
+	{
+		rule: "ERNDL-1659: the page route shows only HTML",
+		file: `${F}/download.ts`,
+		find: 'if (served === "page" && !isPage(name)) return { kind: "error", status: 404 };',
+		replace: "",
+		tests: SERVER,
+		fails: "the page route shows only HTML",
+	},
+	{
+		rule: "ERNDL-1659: `page` shows only HTML",
+		file: `${F}/files-object.ts`,
+		find: "if (!isPage(file.name)) throw notPage(file.path);",
+		replace: "",
+		tests: SERVER,
+		fails: "`page` shows only HTML",
+	},
+	{
+		rule: "ERNDL-1659: a page's frame runs nothing",
+		file: `${F}/page-viewer.tsx`,
+		find: 'sandbox=""\n\t\t\tsrc={url}',
+		replace: "src={url}",
+		tests: PANE,
+		fails: "the frame runs nothing",
+	},
+	{
+		rule: "ERNDL-1659: a file holding bytes has no text tab",
+		file: `${F}/viewer-pick.ts`,
+		find: 'return listed.some((viewer) => viewer.holds === "bytes") ? listed : [...listed, text];',
+		replace: "return [...listed, text];",
+		tests: VIEWERS,
+		fails: "a picture's text means nothing",
+	},
+	{
+		rule: "ERNDL-1659: a file only the text viewer shows has no preview in place",
+		file: `${F}/file-preview.tsx`,
+		find: "if (listedViewers(name, registered).length === 0) return null;",
+		replace: "",
+		tests: PANE,
+		fails: "the text file is its link only",
+	},
+	{
+		rule: "ERNDL-1659: a browser without a PDF viewer says so",
+		file: `${F}/pdf-viewer.tsx`,
+		find: "const viewable = navigator.pdfViewerEnabled;",
+		replace: "const viewable = true;",
+		tests: PANE,
+		fails: "no frame: it says to download it",
+	},
+	{
+		rule: "ERNDL-1659: a file tapped in the Files pane opens in the File pane",
+		file: `${F}/files-pane.tsx`,
+		find: 'else if (entry.kind === "file") openFile(entry.path);',
+		replace: 'else if (entry.kind === "file") go(entry.path);',
+		tests: PANE,
+		fails: "~side/pi.files.file",
+	},
 	{
 		rule: "Files admits a person only with Use on the machine",
 		file: `${F}/files-object.ts`,
@@ -364,10 +440,26 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a file mention of another machine than the conversation's is unavailable",
 		file: `${F}/file-expansion.ts`,
-		find: "return tools?.location.machine === subject.machine ? tools : undefined;",
-		replace: "return tools;",
+		find: 'if (tools?.location.machine === subject.machine) return { kind: "tools", env: tools.env };',
+		replace: 'if (tools !== undefined) return { kind: "tools", env: tools.env };',
 		tests: EXPANSION,
 		fails: "m2's",
+	},
+	{
+		rule: "a file mention read on another machine says it lives elsewhere",
+		file: `${F}/file-expansion.ts`,
+		find: 'const attributes = reader.kind === "tools" ? ids : [...ids, ["note", ELSEWHERE] as const];',
+		replace: "const attributes = ids;",
+		tests: EXPANSION,
+		fails: "the block says it lives elsewhere",
+	},
+	{
+		rule: "a file mention with no machine to read it with says so",
+		file: `${F}/file-expansion.ts`,
+		find: "reason: tools === undefined ? NO_MACHINE : NO_WORK",
+		replace: "reason: NO_WORK",
+		tests: EXPANSION,
+		fails: "without tools: no machine to read with",
 	},
 	{
 		rule: "ERNDL-710: a file mention's link is resolved on the machine first",
@@ -474,12 +566,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "src/app.ts said relative",
 	},
 	{
-		rule: "ERNDL-710: Mention this folder comes last, so Enter and Tab go into the first folder",
+		rule: "ERNDL-710: Mention this folder comes first in a folder just entered, so Enter mentions it",
 		file: `${F}/file-source.ts`,
-		find: "score: 0,",
-		replace: "score: 1_000_000,",
+		find: 'score: step.prefix === "" ? found.entries.length + 1 : 0,',
+		replace: "score: 0,",
 		tests: PATHS,
-		fails: "the first folder",
+		fails: "the folder listed, first",
 	},
 	{
 		rule: "ERNDL-710: a folder picked continues the query inside it",
@@ -524,8 +616,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a folder named with a space is mentioned, not gone into",
 		file: `${F}/file-source.ts`,
-		find: 'const goesOn = kind === "directory" && !ENDS_MATCH.test(name);',
-		replace: 'const goesOn = kind === "directory";',
+		find: "folder && !ENDS_MATCH.test(name) ?",
+		replace: "folder ?",
 		tests: SOURCE,
 		fails: "a spaced folder mentioned",
 	},
@@ -536,6 +628,30 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "const homeFolder = await home.get(context);\n\t\tconst under = working ?? homeFolder;",
 		tests: SOURCE,
 		fails: "the machine is away",
+	},
+	{
+		rule: "another place's items are said from home or in full",
+		file: `${F}/file-source.ts`,
+		find: "const said = pathLabel(item.subject.path, undefined, homeFolder);",
+		replace: "const said = entry.path;",
+		tests: SOURCE,
+		fails: "said from home, never relative",
+	},
+	{
+		rule: "another place completes no path",
+		file: `${F}/file-source.ts`,
+		find: "return isPathQuery(query) ? [] : searchedElsewhere(files, machine, scope, home, query, context);",
+		replace: "return searchedElsewhere(files, machine, scope, home, query, context);",
+		tests: SOURCE,
+		fails: "nothing found elsewhere",
+	},
+	{
+		rule: "a file's chip adds no scope",
+		file: `${F}/file-open.ts`,
+		find: 'if (!label.endsWith("/")) return undefined;',
+		replace: "",
+		tests: OPEN,
+		fails: "a file's chip without a scope",
 	},
 	{
 		rule: "ERNDL-710: a step's refusal other than no such folder fails the search",

@@ -10,8 +10,9 @@
 // project's make form; and ERNDL-1503 step 4b's ("4b ..."): the rail's model (levels, things, switches, links under
 // Opens with, the menu table, + New and ⚙), the registries' composition, the settings sheet's model (levels, claims,
 // override sections, an unknown section), one-per-place state, the route's section id, the starter pass, the rail's
-// root at home, the sheet's route moves, the rail's holds and its rows' cost; and ERNDL-1438's: a folder picked fills
-// the project's field, This device left out of its input and listed once. Run by hand (through `heavy.sh test`; the
+// root at home, the sheet's route moves, the rail's holds and its rows' cost; ERNDL-1438's: a folder picked fills
+// the project's field, This device left out of its input and listed once; and ERNDL-1659's: a view placed apart in a
+// pane of its own, a side entry only `open` opens with no toggle. Run by hand (through `heavy.sh test`; the
 // page rules with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/coding/test/mutations.ts
 
@@ -113,7 +114,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a target gone while shown goes up to the nearest place left, past every place gone with it",
-		file: "plugins/things/page-view.ts",
+		file: "src/things/page-view.ts",
 		find: "setWalk({ route, at: at - 1 });",
 		replace: "setWalk({ route, at: 0 });",
 		tests: [`${C}/test/back-stack.test.ts`],
@@ -129,7 +130,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "an open is dropped at the first departure from the entry it was asked from",
-		file: "plugins/things/view-host.ts",
+		file: "src/things/view-host.ts",
 		find: `window.navigation.addEventListener("currententrychange", left, { signal: stop.signal });`,
 		replace: "",
 		tests: ["plugins/things/test/view-host.test.ts"],
@@ -202,7 +203,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a focused thing with no view shows its Settings face in the app",
 		file: `${C}/coding-app.tsx`,
-		find: '<Settings target={target} titled={target.kind === "thing" ? "host" : undefined} />',
+		find: '<Settings manage={CODING_MANAGE} target={target} titled={target.kind === "thing" ? "host" : undefined} />',
 		replace: "null",
 		tests: APP,
 	},
@@ -215,7 +216,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a provider offering no model counts as no models",
-		file: "plugins/providers/contract.web.ts",
+		file: "plugins/providers/model-offer.ts",
 		find: 'if (choice === null) return models.some((row) => row.models.length !== 0) ? "offered" : "none";',
 		replace: 'if (choice === null) return models.length !== 0 ? "offered" : "none";',
 		tests: [
@@ -275,6 +276,22 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "plugins: [taken, plugin] });",
 		tests: ["plugins/transcript/test/session-parts.test.ts"],
 		fails: "each part once",
+	},
+	{
+		rule: "ERNDL-1659: a view placed apart opens in a pane of its own under the last group",
+		file: `${C}/area-grid.ts`,
+		find: 'return splitPane(withTab(tree, group, pane, false), pane, group, "bottom");',
+		replace: "return withTab(tree, group, pane, true);",
+		tests: AREA_GRID,
+		fails: "a pane of its own under the last group",
+	},
+	{
+		rule: "ERNDL-1659: a side entry only `open` opens gets no toggle",
+		file: `${C}/session-parts.ts`,
+		find: 'if (entry.opens === "toggle") toggles.push(entry);',
+		replace: "toggles.push(entry);",
+		tests: [`${C}/test/session-parts.test.ts`],
+		fails: "only an entry a toggle opens gets one",
 	},
 	{
 		rule: "ERNDL-1314: a view opens into the group that last took one",
@@ -605,17 +622,17 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "4b a one-per-place kind's one here is removed only with Move and not fixed",
-		file: "plugins/things/one-per-place-state.ts",
+		file: "src/things/one-per-place-state.ts",
 		find: "remove: here !== undefined && !here.fixed && may.move,",
 		replace: "remove: here !== undefined,",
-		tests: ["plugins/things/test/one-per-place-state.test.ts"],
+		tests: ["test/things/one-per-place-state.test.ts"],
 	},
 	{
 		rule: "4b a one-per-place kind's hidden ones from above apart",
-		file: "plugins/things/one-per-place-state.ts",
+		file: "src/things/one-per-place-state.ts",
 		find: "above: above.filter((row) => !row.hidden),",
 		replace: "above,",
-		tests: ["plugins/things/test/one-per-place-state.test.ts"],
+		tests: ["test/things/one-per-place-state.test.ts"],
 	},
 	{
 		rule: "4b Pi opens with the coding app once its Opens with is null",

@@ -3,12 +3,13 @@
 // detail may show too), also for a missing plugin. Its fields live from the call's slot while it runs, settled from
 // its result; it re-renders at the frames that change its own slot.
 
-import { CodeSnippet, Text } from "@earendil-works/elanor-react";
+import { Text } from "@earendil-works/elanor-react";
 import { useMessages, useMessageText, useRegistry } from "@earendil-works/p4/v1/web";
-import { callLabel, callStatus, cardCallOf, cardWords, toolCallOf } from "../cards.ts";
-import { type CallStatus, type CardCall, type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
+import { callLabel, callStatus, cardWords, toolCallOf } from "../cards.ts";
+import { type CallStatus, type ToolCall, type ToolCard, ToolCards } from "../contract.web.ts";
 import { messages } from "../messages.ts";
 import type { CallRef } from "../rows.ts";
+import { CodeSection } from "../step-code.tsx";
 import { useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { Images } from "./images.tsx";
 import styles from "./rows.module.css";
@@ -26,14 +27,14 @@ export function CallRow({ call }: { readonly call: CallRef }) {
 	const tool = toolCallOf(call, slot, nested, status, session);
 	return (
 		<div className={styles.card} data-transcript-call={call.name} data-status={status}>
-			<CardHead card={card} call={cardCallOf(call, status, session)} />
+			<CardHead card={card} call={tool} />
 			{card === undefined ? <GenericDetail call={tool} /> : <CardBody card={card} call={tool} />}
 		</div>
 	);
 }
 
 /** The card's line: its words (its card's `describe`, `running` while it runs, else the generic) and its status. */
-function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonly call: CardCall }) {
+function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const words = cardWords(callLabel(card, call), call, text);
@@ -42,7 +43,9 @@ function CardHead({ card, call }: { readonly card: ToolCard | undefined; readonl
 	return (
 		<Text className={styles.cardHead}>
 			<span className={styles.cardWords}>{words}</span>
-			<span className={styles.cardStatus}>{failure ?? (status === undefined ? "" : t(status))}</span>
+			<span className={styles.cardStatus}>
+				{failure !== undefined ? text(failure) : status === undefined ? "" : t(status)}
+			</span>
 		</Text>
 	);
 }
@@ -65,8 +68,7 @@ function GenericDetail({ call }: { readonly call: ToolCall }) {
 	const args = call.args.kind === "object" ? JSON.stringify(call.args.value, null, 2) : call.args.text;
 	return (
 		<div className={styles.cardDetail}>
-			<Text className={styles.cardCaption}>{t("arguments")}</Text>
-			<CodeSnippet>{args}</CodeSnippet>
+			<CodeSection label={t("arguments")} code={{ code: args }} />
 			<CallResult call={call} />
 		</div>
 	);
@@ -77,12 +79,7 @@ export function CallResult({ call }: { readonly call: ToolCall }) {
 	const { t } = useMessages(messages);
 	return (
 		<>
-			{call.output === "" ? null : (
-				<>
-					<Text className={styles.cardCaption}>{t("output")}</Text>
-					<CodeSnippet>{call.output}</CodeSnippet>
-				</>
-			)}
+			{call.output === "" ? null : <CodeSection label={t("output")} code={{ code: call.output }} />}
 			<Images images={call.images} />
 		</>
 	);

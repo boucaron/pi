@@ -3,10 +3,13 @@
 // pass), its piece `codingRoute` with its Settings piece (a Settings face opened in the app shows in its main area);
 // the app's own registries (`CodingRailSections`, `CodingRailRows`, `CodingRailActions`), composed (`registries.ts`),
 // with the plugin's own contributions: Places in the rail (no title), the session rows' look; the default views of the
-// rail as its two component tokens' implementations; what "+ New" recommends; a new session's start elsewhere (the
+// rail as its two component tokens' implementations, and the start composer's (`StartComposer`) and the session
+// frame's (`SessionFrame`) as other apps place them; what "+ New" recommends; a new session's start elsewhere (the
 // app's start screen at the place, `MakeElsewhere`); its texts.
 
-import { defineFacet, NotesKind, Pi, SessionWorkspace, Translations } from "@earendil-works/p4/v1";
+import { defineFacet, Pi, Translations } from "@earendil-works/p4/v1";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	appView,
 	CodeIcon,
@@ -23,7 +26,15 @@ import {
 import { codingRoute, SETTINGS } from "./app-route.ts";
 import { CodingAppView } from "./coding-app.tsx";
 import { CodingApp, Project, ProjectView } from "./contract.ts";
-import { CodingRailActions, CodingRailRows, CodingRailSections, RailRowView, RailView } from "./contract.web.ts";
+import {
+	CodingRailActions,
+	CodingRailRows,
+	CodingRailSections,
+	RailRowView,
+	RailView,
+	SessionFrame,
+	StartComposer,
+} from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { codingPlugin } from "./plugin.ts";
 import { ProjectMake } from "./project-make.tsx";
@@ -32,7 +43,9 @@ import { RailRowViewImpl } from "./rail-row-view.tsx";
 import { PlacesSection } from "./rail-sections.tsx";
 import { RailViewImpl } from "./rail-view.tsx";
 import { composeActions, composeRows, composeSections } from "./registries.ts";
+import { PlacedSessionFrame } from "./session-frame.tsx";
 import { SessionMarkIcon, SessionTime } from "./session-rows.tsx";
+import { StartComposerImpl } from "./start-composer.tsx";
 
 export default defineFacet((host, self) => {
 	host.serve(CodingRailSections, { compose: composeSections });
@@ -53,14 +66,18 @@ export default defineFacet((host, self) => {
 		route: codingRoute,
 		// A Settings face opened in the app, or a `/settings` address the app draws, shows in its main area.
 		settings: SETTINGS,
-		// Its own bar at both widths: the rail's head on a desktop (the switcher and the chrome's menu), its headers and
-		// drawer on a phone; the person at the rail's foot.
-		bar: "own",
-		account: "own",
+		// The page's top bar and the account its own at both widths: the rail's head on a desktop (the switcher and the
+		// chrome's menu), its headers and drawer on a phone; the person at the rail's foot.
+		frame: "own",
 	});
 	self.contribute(CodingRailSections, [{ id: codingPlugin.id("places"), order: 50, Section: PlacesSection }]);
 	self.contribute(CodingRailRows, [{ kind: SessionWorkspace.name, Icon: SessionMarkIcon, Line: SessionTime }]);
-	self.contribute(Components, [componentOf(RailView, RailViewImpl), componentOf(RailRowView, RailRowViewImpl)]);
+	self.contribute(Components, [
+		componentOf(RailView, RailViewImpl),
+		componentOf(RailRowView, RailRowViewImpl),
+		componentOf(StartComposer, StartComposerImpl),
+		componentOf(SessionFrame, PlacedSessionFrame),
+	]);
 	// In the coding app, Pi puts sessions and projects first; a project, drawn by any app or its own view, puts sessions
 	// first (instructions join when the prompt plugin recommends them).
 	self.contribute(Recommended, [

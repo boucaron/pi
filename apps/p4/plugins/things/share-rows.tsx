@@ -11,6 +11,7 @@
 // scrolls in a box of its own. Then the open invite links (`LinkRows`), only when there are some.
 
 import type { PersonId, Rung, ShareRow, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
+import { matchesWords, RUNGS } from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	AddIcon,
@@ -18,6 +19,7 @@ import {
 	GroupIcon,
 	Invite,
 	LinkIcon,
+	locatedThing,
 	PickRow,
 	RowHeading,
 	RowList,
@@ -34,26 +36,23 @@ import {
 	useViewHost,
 	useWatch,
 	useWorkspace,
+	useWorkspaceIf,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import { type ComponentType, createElement, useMemo, useState } from "react";
 import { AddPeople } from "./add-people.tsx";
 import { ErrorLine } from "./error-line.tsx";
-import { matchesWords } from "./fold.ts";
 import { useFromText } from "./from-label.tsx";
 import { LinkRows } from "./link-rows.tsx";
 import { MakeGroup } from "./make-group.tsx";
 import { page, RUNG_WORD } from "./page-messages.ts";
 import { partyIcon, usePartyLabel, usePartyMark } from "./party-label.ts";
 import { PrivateSwitch } from "./private-switch.tsx";
-
-import { RUNGS } from "./rungs.ts";
 import { labelsOf, type RoleChoice, roleText, targetOf, write } from "./share.ts";
 import { hereFirst, inheritedChoice, isHere, shareOrder } from "./share-order.ts";
 import styles from "./share-rows.module.css";
 import { type ShareTicks, usePluginRoles, useShareTicks } from "./share-ticks.ts";
 import { WhyLine } from "./share-why.tsx";
-import { useWorkspaceIf } from "./thing-page.ts";
 
 /**
  * Thing `thing`'s Share at `workspace`, or the workspace's own without `thing`, as rows (see the file's head): a Share
@@ -76,10 +75,7 @@ export function ShareRows({
 	const people = usePeople(workspace, { thing });
 	const share = useShareTicks(workspace, thing);
 	const located = useLocate(thing === undefined ? undefined : { workspace, thing });
-	const kind =
-		located.kind === "ready" && located.placement !== "people" && located.placement !== "workspace"
-			? located.row.kind
-			: undefined;
+	const kind = locatedThing(located)?.kind;
 	const rows = people.kind === "ready" ? people.rows : undefined;
 	const roles = usePluginRoles(
 		share !== undefined || rows?.some((row) => row.extras.length > 0) === true ? { workspace, kind } : undefined,
@@ -97,10 +93,7 @@ export function ShareRows({
 	// The party whose sheet is open, by its key (its row read live from the list).
 	const [party, setParty] = useState<string | undefined>(undefined);
 	// Where a role row written here sits: the thing's home (what makes a session Private).
-	const home =
-		located.kind === "ready" && located.placement !== "people" && located.placement !== "workspace"
-			? (located.row.from ?? workspace)
-			: workspace;
+	const home = locatedThing(located)?.from ?? workspace;
 	const shown = sorted?.find((row) => row.partyKey === party);
 	const filtering = sorted !== undefined && sorted.length > FILTER_FROM;
 	const found =
