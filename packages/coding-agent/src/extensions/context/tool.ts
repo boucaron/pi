@@ -43,7 +43,7 @@ export const contextSchema = Type.Object({
 		type: "string",
 		enum: ["size", "list", "omit", "replace", "restore", "search"],
 		description:
-			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text across items",
+			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text in editable items",
 	}),
 	targets: Type.Optional(
 		Type.Array(
@@ -123,7 +123,7 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search the items' text to recover dropped material. Nothing leaves the session; the next request only sees the result of your edits.",
+			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search editable items' text to recover dropped material. Nothing leaves the session; the next request only sees the result of your edits.",
 		promptSnippet: "Report or edit the size and items of the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
@@ -137,7 +137,7 @@ export function createContextToolDefinition(
 			`Use action "list" with offset to page past the items already listed, and kind to list only one kind of item.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`omit and restore act on whole attempts: naming one entry of an attempt drops (or restores) the assistant entry and all its tool results, not just that entry`,
-			`Use action "search" with a query to find text in the items, including ones you omitted earlier.`,
+			`Use action "search" with a query to find text in editable items, including ones you omitted earlier.`,
 			`Use action "restore" on ids you omitted when you need their content again; it adds tokens back, and cannot bring back anything a compaction summarized away.`,
 			`Never edit the items of the request that is running now.`,
 		],
