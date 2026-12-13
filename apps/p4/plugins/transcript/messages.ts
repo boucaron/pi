@@ -75,6 +75,15 @@ export const messages = transcriptPlugin.messages({
 		working: "Working…",
 		thinking: "Thinking…",
 		steps: (count: number) => (count === 1 ? "1 step" : `${count} steps`),
+		/** How long a step's call ran: milliseconds below a second, tenths below ten, then whole seconds and minutes. */
+		stepTime: (ms: number) =>
+			ms < 1000
+				? `${Math.round(ms)}ms`
+				: ms < 10_000
+					? `${(Math.floor(ms / 100) / 10).toFixed(1)}s`
+					: ms < 60_000
+						? `${Math.floor(ms / 1000)}s`
+						: `${Math.floor(ms / 60_000)}m ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}s`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`,
 		/** A summary's parts joined, the first capitalized and the rest not: "Ran 4 commands, edited 2 files". */
@@ -106,6 +115,7 @@ export const messages = transcriptPlugin.messages({
 		error: "Error",
 		images: (count: number): string => (count === 1 ? "Image" : "Images"),
 		noOutput: "No output.",
+		outputNotKept: "This call's output isn't kept after it ends.",
 		runningNow: "Running…",
 		copy: "Copy",
 		/** The detail level on /me: its title and each level's name. */
@@ -184,6 +194,13 @@ export const messages = transcriptPlugin.messages({
 		showLess: "Show less",
 		imageOf: (index: number, count: number) => `Image ${index} of ${count}`,
 		morePictures: (count: number) => `+${formatNumber(count)}`,
+		/** The picture viewer: where the picture is, its buttons. */
+		pictureCount: (index: number, count: number) => `${formatNumber(index)} of ${formatNumber(count)}`,
+		pictureActions: "Actions",
+		pictureDownload: "Download",
+		pictureClose: "Close",
+		picturePrevious: "Previous image",
+		pictureNext: "Next image",
 		queuedSteer: "Queued (steer)",
 		queuedFollowUp: "Queued (follow-up)",
 		/** The reader's own queued message: back into the composer, or dropped; and when it was no longer queued. */

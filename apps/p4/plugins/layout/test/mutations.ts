@@ -33,14 +33,28 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the query follows the pane",
 	},
 	{
-		rule: "ERNDL-1539 round 1: a grid record's name is the plugin's name, then `:`",
-		file: `${L}/grid-store.ts`,
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
-		find: "return `${GRID}:${person}:${key}`;",
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
-		replace: "return `${GRID}.${person}.${key}`;",
-		tests: [`${L}/test/grid-store.test.ts`],
-		fails: "a record's name: the plugin's name, then `:`",
+		rule: "ERNDL-1734: a press inside another pane focuses it in place (by press), not as a step (by tab)",
+		file: `${L}/pane-splits.tsx`,
+		find: 'latest.onFocus(activePane, { by: "press" })',
+		replace: 'latest.onFocus(activePane, { by: "tab" })',
+		tests: [`${L}/test/pane-focus.test.tsx`],
+		fails: "a press in another pane's body",
+	},
+	{
+		rule: "ERNDL-1734: a nested layout's band and dividers are that layout's, no press of the outer pane",
+		file: `${L}/pane-splits.tsx`,
+		find: 'at.closest("[data-pane-tabs], [data-pane-divider]") === null',
+		replace: "true",
+		tests: [`${L}/test/pane-layout.test.ts`],
+		fails: "a resize moves no history",
+	},
+	{
+		rule: "ERNDL-1734: a press in nested panes focuses from the inside out",
+		file: `${L}/pane-splits.tsx`,
+		find: "for (const focus of focuses.reverse()) focus();",
+		replace: "for (const focus of focuses) focus();",
+		tests: [`${L}/test/pane-layout.test.ts`],
+		fails: "one replace",
 	},
 ];
 

@@ -12,7 +12,7 @@
 //   "Machines"): a group with one thing shows the thing, one with more one row named by the kind or heading, their
 //   count as its value ("Model provider", "2 ›"), whose sheet lists them by name with a search over their names (the
 //   place's managed things are read whole, `useManagedThings`, as the rail reads them; the sheet filters and searches
-//   those rows on the page). A row opens the thing (its view, else its Settings face). Inherit things (with Hide, below
+//   those rows on the page). A row opens a sheet leading to its Settings. Inherit things (with Hide, below
 //   Pi, where the face and the host offer it) sits between Here and the From groups it turns off. Hidden here (N),
 //   folded last, each with Show for a Hide holder.
 // - This Pi (at Pi, for its owners): Start app (`DefaultApp`), then the rows plugins contribute (`PiSettings`: the
@@ -33,7 +33,6 @@ import {
 	type OpensWith,
 	ThingKindsView,
 	type WorkspaceId,
-	withTicks,
 } from "@earendil-works/p4/v1";
 import {
 	ActionRow,
@@ -63,7 +62,7 @@ import {
 	useHeld,
 	useKindGrouping,
 	useKindIcon,
-	useLive,
+	useLinks,
 	useManagedThings,
 	useMe,
 	useMessages,
@@ -72,27 +71,26 @@ import {
 	useOpenThing,
 	useRegistry,
 	useSheet,
-	useViewHost,
-	useWatch,
 	useWorkspace,
-	useWorkspaceIf,
 	ValueRow,
 	VisibilityOffIcon,
 	type WorkspaceFaceShown,
 	WorkspacePages,
 	workspaceFaceOf,
 } from "@earendil-works/p4/v1/web";
-import { useState } from "react";
+import { memo, useContext, useMemo, useState } from "react";
+import { SettingsNavigation } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
 import { AllGroupsRow, AllLinksRow, AllPeopleRow } from "./pi-overviews.tsx";
 import { ConfirmSheet } from "./row-sheet.tsx";
-import { SettingsUp } from "./settings-up.tsx";
+import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
 import { ThingRowSheet } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { PlaceName } from "./thing-title.tsx";
+import { INFO, useWorkspaceInfo } from "./workspace-info.ts";
 
 /** Workspace `workspace`'s Settings face, its Manage rows those `manage` names (see the file's head). */
 export function WorkspaceSettings({
@@ -120,38 +118,48 @@ function Face({
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
-	const held = useWorkspace(workspace);
-	const ref = held.kind === "ready" ? held.ref : undefined;
-	const info = useWatch(ref?.info);
+	const held = useWorkspace(workspace, INFO);
+	const ready = held.kind === "ready" ? held.held : undefined;
+	const info = ready?.data.info;
 	const managed = useManagedThings(workspace);
-	const kinds = useWatch(useHeld(ThingKindsView, {})?.kinds);
+	const kindsView = useHeld(ThingKindsView, {}, KINDS);
+	const kinds = kindsView.kind === "ready" ? kindsView.held.data.kinds : undefined;
 	const pages = useRegistry(WorkspacePages);
 	const me = useMe();
+	const navigation = useContext(SettingsNavigation);
+	const links = useLinks();
 	const [adding, setAdding] = useState(false);
-	if (info?.present !== true || pages === undefined) return null;
+	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
+	// the face), never of the place's facts (`info` changes with a running session's activity): a facts change renders
+	// the head alone.
 	const rows = managed.kind === "ready" ? managed.rows : undefined;
+	const kind = info?.kind;
+	const face = useMemo(
+		() => (pages === undefined || kind === undefined ? undefined : workspaceFaceOf(pages.get(kind)?.value)),
+		[pages, kind],
+	);
+	// What the face and the host both offer.
+	const offered = useMemo(() => face?.manage.filter((item) => manage.includes(item)) ?? [], [face, manage]);
+	const shown = useMemo(
+		() => (rows === undefined || kinds === undefined ? undefined : inEffect(rows, kinds)),
+		[rows, kinds],
+	);
+	const here = useMemo(() => shown?.filter((row) => row.from === null), [shown]);
+	const above = useMemo(() => (shown === undefined ? [] : placesAbove(shown)), [shown]);
+	const hidden = useMemo(() => rows?.filter((row) => row.from !== null && row.hidden) ?? [], [rows]);
+	if (info?.present !== true || face === undefined) return null;
 	const pi = info.parent === null;
 	const owner = me?.kind === "person" && me.owner;
-	const face = workspaceFaceOf(pages.get(info.kind)?.value);
-	// What the face and the host both offer.
-	const offered = face.manage.filter((item) => manage.includes(item));
-	const shown = rows === undefined || kinds === undefined ? undefined : inEffect(rows, kinds);
-	const above = shown === undefined ? [] : placesAbove(shown);
-	const hidden = rows?.filter((row) => row.from !== null && row.hidden) ?? [];
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
-			<SettingsUp to={info.parent} />
+			{navigation === "parent" ? <SettingsUp to={info.parent} /> : null}
 			{titled === "host" ? null : <Head workspace={workspace} />}
-			{shown === undefined || kinds === undefined ? null : (
+			{here === undefined ? null : (
 				<>
 					<RowHeading>{t("hereHeading")}</RowHeading>
 					<RowList data={{ "data-things-here": "" }}>
-						<KindGroups
-							place={names.place(info.kind, info.name)}
-							rows={shown.filter((row) => row.from === null)}
-							workspace={workspace}
-						/>
-						{withTicks(ref, "make") === undefined ? null : (
+						<KindGroups place={names.place(info.kind, info.name)} rows={here} workspace={workspace} />
+						{ready?.can.make === undefined ? null : (
 							<ActionRow
 								data={{ "data-things-new-here": "" }}
 								Icon={AddIcon}
@@ -171,7 +179,15 @@ function Face({
 			{face.share ? <ShareRows workspace={workspace} /> : null}
 			<Manage offered={offered} workspace={workspace} />
 			{adding ? (
-				<AddThing onAdded={() => setAdding(false)} onClose={() => setAdding(false)} opens workspace={workspace} />
+				<AddThing
+					onAdded={(added) => {
+						setAdding(false);
+						if (added.kind === "thing") links.open({ kind: "thing", workspace, thing: added.thing }, SETTINGS);
+						else links.open(added);
+					}}
+					onClose={() => setAdding(false)}
+					workspace={workspace}
+				/>
 			) : null}
 		</div>
 	);
@@ -218,10 +234,9 @@ function placesAbove(rows: readonly ManagedRow[]): readonly { from: WorkspaceId;
 function Head({ workspace }: { readonly workspace: WorkspaceId }) {
 	const { t } = useMessages(page);
 	const text = useMessageText();
-	const held = useWorkspace(workspace);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	const parent = useWorkspaceIf(info?.parent);
-	const parentInfo = useWatch(parent.kind === "ready" ? parent.ref.info : undefined);
+	const held = useWorkspace(workspace, INFO);
+	const info = held.kind === "ready" ? held.held.data.info : undefined;
+	const parentInfo = useWorkspaceInfo(info?.parent);
 	const names = useNames();
 	const Icon = useKindIcon()(info?.kind ?? ("" as KindName));
 	const pages = useRegistry(WorkspacePages);
@@ -246,7 +261,7 @@ function Head({ workspace }: { readonly workspace: WorkspaceId }) {
 }
 
 /** One place above's group: "From <place>", its things by kind. */
-function AboveGroup({
+const AboveGroup = memo(function AboveGroup({
 	workspace,
 	from,
 	rows,
@@ -257,8 +272,8 @@ function AboveGroup({
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
-	const held = useWorkspace(from);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
+	const held = useWorkspace(from, INFO);
+	const info = held.kind === "ready" ? held.held.data.info : undefined;
 	const name = info === undefined ? undefined : names.place(info.kind, info.name);
 	return (
 		<>
@@ -268,7 +283,7 @@ function AboveGroup({
 			</RowList>
 		</>
 	);
-}
+});
 
 /** `HereRows`: the place's things living there, grouped by kind as Here groups them (see the token). */
 export function HereRowsView({
@@ -280,8 +295,8 @@ export function HereRowsView({
 	readonly rows: readonly ManagedRow[];
 	readonly tap?: "sheet" | "open";
 }) {
-	const held = useWorkspace(workspace);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
+	const held = useWorkspace(workspace, INFO);
+	const info = held.kind === "ready" ? held.held.data.info : undefined;
 	const names = useNames();
 	if (info?.present !== true) return null;
 	return <KindGroups place={names.place(info.kind, info.name)} rows={rows} tap={tap} workspace={workspace} />;
@@ -294,7 +309,7 @@ export function HereRowsView({
  * more one row with their count, opening their list. A thing's tap opens its sheet, or (`tap: "open"`) the
  * thing itself through the view host, its ⋯ then the sheet. Nothing while the kinds' data loads.
  */
-function KindGroups({
+const KindGroups = memo(function KindGroups({
 	workspace,
 	rows,
 	place,
@@ -344,6 +359,7 @@ function KindGroups({
 			)}
 			{chosen === undefined ? null : (
 				<ThingRowSheet
+					destination={tap === "open" ? "view" : "settings"}
 					from={place}
 					onClose={() => setChosen(undefined)}
 					row={rows.find((row) => row.thing === chosen.thing) ?? chosen}
@@ -352,7 +368,7 @@ function KindGroups({
 			)}
 		</>
 	);
-}
+});
 
 /** A group's one row: its one thing itself, else the group with its count, opening the list of them. */
 function GroupRow({
@@ -388,7 +404,7 @@ function GroupRow({
 					? { "data-things-interface-group": group.key }
 					: { "data-things-kind-group": group.key }
 			}
-			Icon={group.Icon}
+			Icon={group.icon}
 			label={group.title}
 			onChoose={onList}
 			value={String(rows.length)}
@@ -461,16 +477,22 @@ function KindList({
 const KIND_LIST = "kind-list";
 
 /** "Hidden here (N)", folded: each thing hidden from above, with Show for a Hide holder. */
-function HiddenHere({ workspace, rows }: { readonly workspace: WorkspaceId; readonly rows: readonly ManagedRow[] }) {
+const HiddenHere = memo(function HiddenHere({
+	workspace,
+	rows,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly rows: readonly ManagedRow[];
+}) {
 	const { t } = useMessages(page);
 	const names = useNames();
 	const icon = useKindIcon();
-	const held = useWorkspace(workspace);
-	const ref = held.kind === "ready" ? held.ref : undefined;
-	const info = useWatch(ref?.info);
+	const held = useWorkspace(workspace, INFO);
+	const ready = held.kind === "ready" ? held.held : undefined;
+	const info = ready?.data.info;
 	const place = info === undefined ? "" : names.place(info.kind, info.name);
-	const hide = withTicks(ref, "hide");
-	const action = useAction();
+	const hide = ready?.can.hide;
+	const action = useAction(ready);
 	const [open, setOpen] = useState(false);
 	return (
 		<>
@@ -524,7 +546,7 @@ function HiddenHere({ workspace, rows }: { readonly workspace: WorkspaceId; read
 			) : null}
 		</>
 	);
-}
+});
 
 /** Pi's "This Pi" group for its owners: Start app, then the rows plugins contribute. */
 function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
@@ -537,7 +559,7 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 			</RowHeading>
 			<RowList data={{ "data-things-this-pi": "" }}>
 				<StartAppRow />
-				{rows.map(({ key, Row }) => (
+				{rows.map(({ key, component: Row }) => (
 					<Row key={key} />
 				))}
 				<AllPeopleRow />
@@ -553,14 +575,13 @@ function StartAppRow() {
 	const { t } = useMessages(page);
 	const text = useMessageText();
 	const apps = useRegistry(Apps);
-	const held = useHeld(DefaultApp, {});
-	const live = useLive(held);
-	const current = useWatch(held?.app);
-	const setter = live === undefined ? undefined : withTicks(live, "set");
-	const action = useAction();
+	const held = useHeld(DefaultApp, {}, APP);
+	const current = held.kind === "ready" ? held.held.data.app : undefined;
+	const setter = held.kind === "ready" ? held.held.can.set : undefined;
+	const action = useAction(held.kind === "ready" ? held.held : undefined);
 	const sheet = useSheet();
 	const listed = [...(apps?.byId.values() ?? [])].map(({ value }) => value).filter((app) => app.listed);
-	const app = listed.find((each) => each.app === current);
+	const app = listed.find((each) => each.id === current);
 	return (
 		<>
 			<ValueRow
@@ -576,18 +597,18 @@ function StartAppRow() {
 						<ChoiceList>
 							{listed.map((each) => (
 								<ChoiceRow
-									current={each.app === current}
-									data={{ "data-things-start-app-choice": each.app }}
-									end={each.app === current ? <CheckIcon /> : undefined}
-									Icon={each.Icon}
-									key={each.app}
+									current={each.id === current}
+									data={{ "data-things-start-app-choice": each.id }}
+									end={each.id === current ? <CheckIcon /> : undefined}
+									Icon={each.icon}
+									key={each.id}
 									name={text(each.title)}
 									onChoose={
-										setter === undefined || each.app === current
+										setter === undefined || each.id === current
 											? undefined
 											: () =>
 													action.run(async (ctx) => {
-														await setter.setApp({ app: each.app }, ctx);
+														await setter.setApp({ app: each.id }, ctx);
 														sheet.close();
 													})
 									}
@@ -611,12 +632,11 @@ const START_APP = "start-app";
 function InheritThings({ workspace }: { readonly workspace: WorkspaceId }) {
 	const { t } = useMessages(page);
 	const names = useNames();
-	const held = useWorkspace(workspace);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
-	const parent = useWorkspaceIf(info?.parent);
-	const parentInfo = useWatch(parent.kind === "ready" ? parent.ref.info : undefined);
-	const hide = withTicks(held.kind === "ready" ? held.ref : undefined, "hide");
-	const action = useAction();
+	const held = useWorkspace(workspace, INFO);
+	const info = held.kind === "ready" ? held.held.data.info : undefined;
+	const parentInfo = useWorkspaceInfo(info?.parent);
+	const hide = held.kind === "ready" ? held.held.can.hide : undefined;
+	const action = useAction(held.kind === "ready" ? held.held : undefined);
 	if (hide === undefined || info?.present !== true || info.parent === null) return null;
 	return (
 		<>
@@ -650,15 +670,14 @@ function Manage({
 	readonly offered: WorkspaceFaceShown["manage"];
 }) {
 	const { t } = useMessages(page);
-	const held = useWorkspace(workspace);
-	const ref = held.kind === "ready" ? held.ref : undefined;
-	const info = useWatch(ref?.info);
-	const parentHeld = useWorkspaceIf(info?.parent);
-	const parentRef = parentHeld.kind === "ready" ? parentHeld.ref : undefined;
-	const rename = withTicks(ref, "rename");
-	const move = withTicks(parentRef, "move");
-	const action = useAction();
-	const host = useViewHost();
+	const held = useWorkspace(workspace, INFO);
+	const ready = held.kind === "ready" ? held.held : undefined;
+	const info = ready?.data.info;
+	const parentHeld = useWorkspace(info?.parent ?? undefined, NO_READ);
+	const rename = ready?.can.rename;
+	const move = parentHeld.kind === "ready" ? parentHeld.held.can.move : undefined;
+	const action = useAction(ready);
+	const links = useLinks();
 	const [open, setOpen] = useState<"move" | "delete" | undefined>(undefined);
 	const target = { kind: "workspace", workspace } as const;
 	const opensWith: OpensWith = info?.opensWith ?? null;
@@ -740,7 +759,7 @@ function Manage({
 						const parent = info.parent;
 						await move.removeWorkspace({ workspace }, ctx);
 						// The place is gone: its Settings show the place above it.
-						if (parent !== null) host.openTarget({ kind: "workspace", workspace: parent });
+						if (parent !== null) links.open({ kind: "workspace", workspace: parent });
 					}}
 					text={t("deletePlaceText")}
 					title={t("deleteTitle", info.name)}
@@ -749,3 +768,12 @@ function Manage({
 		</>
 	);
 }
+
+/** What the face reads of the kinds' data. */
+const KINDS = ["kinds"] as const;
+
+/** What the Start app row reads of the install's default. */
+const APP = ["app"] as const;
+
+/** A hold reading no member. */
+const NO_READ = [] as const;

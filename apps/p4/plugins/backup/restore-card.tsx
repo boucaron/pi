@@ -1,25 +1,24 @@
 // The owner's restore card (`RestoreBackup`), on a new Pi only (`isNew`): where the backup is, a folder on one of the
 // Pi's machines (the settings' `LocationPicker`) or the owner's Radius account (the Pi signed in to it first: the target
-// refuses otherwise, and the card says why); then whose backup, the Pis found there by the machine each ran on and the
-// start of its device (`backupsIn`); then
-// Restore (`restore`): the server stages that Pi and restarts into it; the card waits for the page's connection to go
-// and come back (`PageConnection`: the server restarted, as the restored Pi) and reloads the page into it. Nothing for
-// anyone else, and nothing once the Pi is in use: a restore replaces the Pi whole.
+// refuses otherwise, and the card says why); then whose backup, the Pis found there newest first, each by the machine
+// it ran on, when it last backed up (today and yesterday by the time of day) and how many sessions a restore of it
+// takes (`backupsIn`): what a person tells two Pis of one machine apart by, where a device id would be a random string;
+// then Restore (`restore`): the server stages that Pi and restarts into it; the card waits for the page's connection to
+// go and come back (`PageConnection`: the server restarted, as the restored Pi) and reloads the page into it. Nothing
+// for anyone else, and nothing once the Pi is in use: a restore replaces the Pi whole.
 
 import { Button, Card, Heading, Stack, Text } from "@earendil-works/elanor-react";
-import { PI_WORKSPACE, type WorkspaceId, withTicks } from "@earendil-works/p4/v1";
+import { idOf, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { Location } from "@earendil-works/p4/v1/harness";
 import {
 	ErrorLine,
 	PageConnection,
 	useAction,
-	useHeld,
-	useLive,
 	useMe,
 	useMessages,
 	useRegistry,
+	useThing,
 	useThings,
-	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { LocationPicker } from "@earendil-works/p4/v1/web/sessions";
@@ -30,12 +29,15 @@ import { messages } from "./messages.ts";
 /** The card, for Pi's owner; nothing for anyone else or while Pi loads. */
 export function RestoreCard() {
 	const me = useMe();
-	const held = useWorkspace(PI_WORKSPACE);
-	const info = useWatch(held.kind === "ready" ? held.ref.info : undefined);
+	const hold = useWorkspace(PI_WORKSPACE, INFO);
+	const info = hold.kind === "ready" ? hold.held.data.info : undefined;
 	const pi = info?.present === true ? info.workspace : undefined;
 	if (pi === undefined || me?.kind !== "person" || !me.owner) return null;
 	return <RestoreIn pi={pi} />;
 }
+
+/** What the card reads of Pi: its info (its id, once present). */
+const INFO = ["info"] as const;
 
 /** Where the owner is in the restore: choosing where the backup is, choosing whose, or restored. */
 type Step =
@@ -46,32 +48,34 @@ type Step =
 /** The card for the owner of Pi `pi`, while it is new. */
 function RestoreIn({ pi }: { readonly pi: WorkspaceId }) {
 	const { t } = useMessages(messages);
-	const action = useAction();
 	const listed = useThings(pi, { kind: BackupKind });
-	const backup = listed.kind === "ready" ? listed.rows[0]?.thing : undefined;
-	const ref = useLive(
-		useHeld(BackupKind.contract, backup === undefined ? undefined : { workspace: pi, thing: backup }),
-	);
-	const manage = withTicks(ref, "manage");
+	const row = listed.kind === "ready" ? listed.rows[0] : undefined;
+	const hold = useThing(BackupKind, pi, row === undefined ? undefined : idOf(BackupKind, row), NO_READ);
+	const held = hold.kind === "ready" ? hold.held : undefined;
+	const manage = held?.can.manage;
+	const action = useAction(held);
+	const { run } = action;
 	const [isNew, setIsNew] = useState<boolean>();
 	const [step, setStep] = useState<Step>({ kind: "where" });
-	// Asked once per hold: whether the Pi is new does not change while the card shows (a session made elsewhere is
+	// Asked once per grant: whether the Pi is new does not change while the card shows (a session made elsewhere is
 	// caught by `restore`, which asks again).
 	useEffect(() => {
-		const asked = ref === undefined ? undefined : withTicks(ref, "manage");
-		if (asked === undefined) return;
-		void action.run(async (ctx) => setIsNew(await asked.isNew({}, ctx)));
-	}, [ref, action.run]);
+		if (manage === undefined) return;
+		void run((ctx) => manage.isNew({}, ctx)).then((asked) => {
+			if (asked.kind === "done") setIsNew(asked.value);
+		});
+	}, [manage, run]);
 	if (manage === undefined || isNew !== true) return null;
-	const look = (target: TargetChoice) =>
-		action.run(async (ctx) => setStep({ kind: "whose", target, backups: await manage.backupsIn(target, ctx) }));
+	const look = async (target: TargetChoice) => {
+		const found = await action.run((ctx) => manage.backupsIn(target, ctx));
+		if (found.kind === "done") setStep({ kind: "whose", target, backups: found.value });
+	};
 	const fromFolder = (location: Location) =>
 		look({ type: "folder", settings: { machine: location.machine, path: location.folder } });
-	const restore = (target: TargetChoice, device: string) =>
-		action.run(async (ctx) => {
-			await manage.restore({ target, device }, ctx);
-			setStep({ kind: "restored" });
-		});
+	const restore = async (target: TargetChoice, device: string) => {
+		const restoring = await action.run((ctx) => manage.restore({ target, device }, ctx));
+		if (restoring.kind === "done") setStep({ kind: "restored" });
+	};
 	return (
 		<Card data-backup-restore="">
 			<Stack gap="medium">
@@ -109,14 +113,20 @@ function RestoreIn({ pi }: { readonly pi: WorkspaceId }) {
 					<>
 						<Text>{t("restoreWhose")}</Text>
 						<Stack align="start" gap="small">
-							{step.backups.map(({ device, name }) => (
+							{step.backups.map(({ device, name, backedUpAt, sessions }) => (
 								<Button
 									data-backup-restore-device={device}
 									disabled={action.pending}
 									key={device}
 									onClick={() => restore(step.target, device)}
 								>
-									{t("restoreDevice", name ?? t("restoreUnnamed"), device.slice(0, 8))}
+									{t(
+										"restoreBackup",
+										name ?? t("restoreUnnamed"),
+										backedUpAt,
+										backedUpAt === null ? 0 : daysBefore(backedUpAt),
+										sessions,
+									)}
 								</Button>
 							))}
 							<Button onClick={() => setStep({ kind: "where" })}>{t("restoreBack")}</Button>
@@ -128,6 +138,18 @@ function RestoreIn({ pi }: { readonly pi: WorkspaceId }) {
 		</Card>
 	);
 }
+
+/** How many days before today time `at` (milliseconds since the epoch) is, by calendar days in the reader's zone. */
+function daysBefore(at: number): number {
+	const startOf = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+	return Math.round((startOf(new Date()) - startOf(new Date(at))) / DAY_MS);
+}
+
+/** A day, in milliseconds (a day with a clock change is rounded to one). */
+const DAY_MS = 86_400_000;
+
+/** The backup thing's hold reads no member: its calls are Manage's. */
+const NO_READ = [] as const;
 
 /**
  * "Restoring" until the server is back as the restored Pi: once the page's connection has dropped (the server

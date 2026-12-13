@@ -21,6 +21,9 @@ export const messages = providersPlugin.messages({
 		status: "Status",
 		signedIn: "Signed in",
 		signedInHow: (how: string) => `Signed in · ${how}`,
+		linkedRadiusStatus: "Linked to Global Radius",
+		linkedRadiusNeedsSignIn: "Linked to Global Radius · Sign-in required",
+		openRadius: "Open Global → Radius",
 		methodSubscription: "subscription",
 		methodApiKey: "API key",
 		/** A login from an environment variable: the variable it follows. */
@@ -59,11 +62,13 @@ export const messages = providersPlugin.messages({
 		thinkingTitle: "Thinking levels",
 		thinkingMention: "thinking level",
 		// Refusals a person can cause.
-		noAttempt: "That sign-in is not yours, was used, or ran out. Sign in again.",
+		linkedRadius: "Manage this provider under Global → Radius.",
+		linkedRadiusSignIn: "Sign this Pi in under Global → Radius to use this provider.",
+		noAttempt: "That attempt to sign in isn't yours, was used, or ran out. Try signing in again.",
 		notInSession: "Nothing of this session is given to you.",
 		notPresent: "You are not in this workspace.",
 		notOffered: "This model is not offered here.",
 		signInFirst: "Sign in to this provider again.",
-		providersLine: "The sign-ins the sessions here use for models.",
+		providersLine: "The model providers the sessions here sign in to for models.",
 	},
 });

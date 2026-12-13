@@ -57,9 +57,13 @@ go. The Mac app then signs in once more (it keeps its website data per data dire
 
 The command talks to its Pi's server over a socket in the data directory (`server.sock`; the directory is private),
 not over HTTP, and sends no token: the trust boundary is the OS user. Every process of the owner's user may stop or
-apply (the owner's programs, plugins, an agent's tools); no other user can. This holds on POSIX systems (Linux, macOS,
-Android) only: p4 does not run on Windows yet, where the socket would be a named pipe every local user can reach
-(ERNDL-1059).
+apply (the owner's programs, plugins, an agent's tools); no other user can. On Windows the socket is a named pipe,
+whose name any local user could take: there the server proves itself with a key in the data directory before the
+command asks, so another user can keep a Pi from starting but never answer as it. p4 runs on Windows, and every command
+says first that "p4 on Windows is in progress (ERNDL-1059)": a stop that has to kill ends each process at once (no
+process groups, no graceful signals there), and SSH hosts refuse with those same words. The built-in key vault works
+there, its key unencrypted beside the data directory and protected only by the profile's access list, which the
+command says too.
 
 A stop that has to kill a server that does not stop kills the session workers its status names. A server that does not
 answer at all names none: its workers end once it is gone, unless they are stuck too.
@@ -107,7 +111,7 @@ first apply; a release records none, its code changes by an upgrade).
   `apply` and the owner's `ControlPlugins`); `things` (the things layer's pages and components: Settings, Share, the
   add, invite, manage and move dialogs, the person and group pages); `sign-in` (sign-ins by token, never a
   cookie, the owner link and the invite page); `auth` (external sign-in flows, attempts and their form, browser
-  returns); `harness` (the agent's runtime on a session's worker: Durable with the
+  returns caught on Pi's own callback); `harness` (the agent's runtime on a session's worker: Durable with the
   kinds' parts and tools, `thingHarness` and `thingTools`, and the agents' things tools);
   `sessions` (the session workspace kind and its agent thing); `transcript` (a conversation, and on the page the
   transcript and the composer, with its parts: buttons, completions and how files attach; the conversation's drop
@@ -133,9 +137,10 @@ first apply; a release records none, its code changes by an upgrade).
   `.pi/mcp.json`, run as programs where the agents work, by two switches, one seeded in Pi; a session's Settings lists
   them with their status, and the entries not loaded with why; for both, a server whose tools are still coming is
   listed as connecting, and a script's call to one waits for it); `radius`
-  (the Pi's one Radius sign-in on the Radius thing in Pi, `RadiusAccess`; the Radius machines, synced from the owner's
-  machines at Radius; the Radius model provider and Radius's MCP server, each kept in Pi while signed in unless
-  switched off; this Pi registered with Radius and opened through it by its owner, once switched on; the forward
+  (the Pi's one sign-in to Radius by browser or device code, Settings → Radius, `RadiusAccess`; separate switches
+  for the linked model provider and MCP server, both using that sign-in; standalone Radius model providers sign in
+  independently; the Radius machines, synced from the owner's machines at Radius; remote access, this Pi opened through
+  Radius by its owner, once switched on; the forward
   carriers of This device, its forwards kept in the plugin's store and carried on that link, and of the Radius
   machines); `ports` (port forwards: a program on a port of a machine reached at an address of its own, private to the
   owner or public; the carriers registry by machine kind, which knows no relay); `providers`

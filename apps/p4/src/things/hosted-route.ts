@@ -2,11 +2,26 @@
 // onPiece)` parses `piece` with the view's `shape` and hands the view a `ViewRoute` whose changes go back to its host
 // through `onPiece` (a push or a replace); the host keeps the piece where it lives (the address, a stored tab, an app's
 // `inner`). A malformed piece, and any piece for a view with no shape, is replaced by the view's start, which renders
-// meanwhile; nothing throws. The route is the same object while the piece is unchanged (compared segment by segment).
-// Hooks only, in the base's page code (`/v1/web`).
+// meanwhile; nothing throws. A page only still drawn while the next address loads (`PageCurrent` false around it, the
+// page host's rendering) leaves the address to the next page, so its host drops such a replace; the correction is asked
+// again once that page is the address's again (`PageCurrent` turning true), if its piece is still malformed. The route
+// is the same object while the piece is unchanged (compared segment by segment). Hooks and a context's provider, in the
+// base's page code (`/v1/web`).
 
 import type { OnPiece, RouteShape, ViewRoute } from "@earendil-works/p4/v1/web";
-import { useEffect, useMemo, useRef } from "react";
+import { createContext, createElement, type ReactNode, useContext, useEffect, useMemo, useRef } from "react";
+
+const CurrentContext = createContext(true);
+
+/**
+ * Says whether the page `children` draw is the one decided for the address now (`current`; `false`: only still drawn
+ * while the next address loads): `PageView`'s implementation draws its page inside it, the same element either way, so
+ * what it draws stays mounted, and a replacement of `PageView` does the same. Read by every hosted route below it (see
+ * the file's head).
+ */
+export function PageCurrent({ current, children }: { readonly current: boolean; readonly children: ReactNode }) {
+	return createElement(CurrentContext.Provider, { value: current }, children);
+}
 
 /** The view's route over `piece` (see the file's head); `shape` `undefined`: a view with no segments of its own. */
 export function useHostedRoute<R>(
@@ -20,9 +35,18 @@ export function useHostedRoute<R>(
 	latest.current = onPiece;
 	const parsed = useMemo(() => parsePiece(shape, same), [shape, same]);
 	const malformed = parsed.malformed;
+	const current = useContext(CurrentContext);
+	// Asked once as the piece turns malformed (a host keeping its piece elsewhere corrects at once), and once more as the
+	// page turns current if it was asked only while still drawn (a host writing the address dropped it); never twice in
+	// one commit. A piece parsed anew is a new array: asked anew.
+	const asked = useRef<{ readonly piece: readonly string[]; readonly current: boolean } | undefined>(undefined);
 	useEffect(() => {
-		if (malformed !== undefined) latest.current(malformed, "replace");
-	}, [malformed]);
+		if (malformed === undefined) return;
+		const last = asked.current;
+		if (last?.piece === malformed && (last.current || !current)) return;
+		asked.current = { piece: malformed, current };
+		latest.current(malformed, "replace");
+	}, [malformed, current]);
 	return useMemo(() => {
 		const format = (value: R) => (shape === undefined ? [] : shape.format(value));
 		return {

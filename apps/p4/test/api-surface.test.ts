@@ -2,16 +2,18 @@
 // `/v1/worker`, `/v1/web`) export the base's own names and packages, never a plugin's file; a built-in plugin's
 // production code reaches another plugin and the base only through `@earendil-works/p4/v1*` (another plugin's API is
 // its contract files, `/v1/<plugin>` and `/v1/<facet>/<plugin>`), never by a relative path out of its own folder; the
-// base's code imports no plugin and no plugin file is in its static graph (the files only `/v1/testing` reaches
-// excepted: tests never reload); `package.json` maps the four contract patterns and no plugin's folder takes a facet's
-// name; contract files are `.ts`, a facet's holding only that facet's part. The API's files beside its five entry files
-// sit in folders by the host that loads them (`shared/`, `server/`, `worker/`, `web/`, `testing/`): a host's folder is
-// reached from no other host's start nor `/v1`, and it and `shared/` import no other host's folder or entry point. An
-// import counts by a relative path and by the base's own package name (resolved through its exports), types included. A
-// plugin's test imports its own plugin's files, `/v1*` (`/v1/testing` included) and the shared helpers under `test/`; a
-// test under `test/` (the base's, and those helpers) imports no plugin's file. A test plugin (`test/plugins/<name>/`,
-// bundled as a plugin is) reaches nothing the base's entry points reach by path, through a shared helper neither: it
-// would bundle a second instance of a module every plugin shares through `/v1*`.
+// base's code imports no plugin and no plugin file is in its static graph (the files only `/v1/testing` and
+// `/v1/testing/page` reach excepted: tests never reload); `package.json` maps the four contract patterns and no
+// plugin's folder takes a facet's name; contract files are `.ts`, a facet's holding only that facet's part. The API's
+// files beside its six entry files sit in folders by the host that loads them (`shared/`, `server/`, `worker/`, `web/`,
+// `testing/`): a host's folder is reached from no other host's start nor `/v1`, and it and `shared/` import no other
+// host's folder or entry point. An import counts by a relative path and by the base's own package name (resolved
+// through its exports), types included. A plugin's test imports its own plugin's files, `/v1*` (`/v1/testing`
+// included) and the shared helpers under `test/`; a test under `test/` (the base's, and those helpers) imports no
+// plugin's file. A test plugin (`test/plugins/<name>/`, bundled as a plugin is) reaches nothing the base's entry points
+// reach by path, through a shared helper neither: it would bundle a second instance of a module every plugin shares
+// through `/v1*`. A page component (a `.tsx` file, a `contract.web.ts`) neither imports nor calls `withTicks`: its rights
+// are its hold's `held.can`.
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -106,6 +108,29 @@ function moduleRefs(text: string, name: string): ModuleRef[] {
 	return found;
 }
 
+/** Whether `text` (the source of `name`) imports `withTicks` or calls it (by its name or as a member), from its syntax tree. */
+function namesWithTicks(text: string, name: string): boolean {
+	let found = false;
+	const isWithTicks = (node: unknown): boolean => {
+		const value = node as { type?: string; name?: unknown; property?: unknown };
+		if (value?.type === "Identifier") return value.name === "withTicks";
+		return value?.type === "MemberExpression" && isWithTicks(value.property);
+	};
+	const visit = (node: unknown): void => {
+		if (found || node === null || typeof node !== "object") return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		const each = node as { type?: string; imported?: unknown; callee?: unknown };
+		if (each.type === "ImportSpecifier" && isWithTicks(each.imported)) found = true;
+		else if (each.type === "CallExpression" && isWithTicks(each.callee)) found = true;
+		for (const value of Object.values(node)) if (typeof value === "object") visit(value);
+	};
+	visit(parseAst(text, { lang: name.endsWith(".tsx") ? "tsx" : "ts" }, name));
+	return found;
+}
+
 /** The module specifiers `text` (the source of `name`) imports or re-exports from (see `moduleRefs`). */
 function specifiers(text: string, name = "test.ts"): string[] {
 	return moduleRefs(text, name).map(({ specifier }) => specifier);
@@ -184,11 +209,12 @@ function reachableByPath(roots: readonly string[]): Set<string> {
 }
 
 /**
- * The base's files only `/v1/testing` reaches (its helpers, which run built-in plugins' code in a test's process): what
- * `testing.ts` imports, and the test plugins it names by their folders (`TEST_MODEL_PROVIDER`, `TEST_PLACES`).
+ * The base's files only `/v1/testing` and `/v1/testing/page` reach (their helpers, which run built-in plugins' code in a
+ * test's process): what `testing.ts` and `testing-page.ts` import, and the test plugins they name by their folders
+ * (`TEST_MODEL_PROVIDER`, `TEST_PLACES`).
  */
 const TESTING_ONLY = new Set(
-	[...reachable(["src/api/v1/testing.ts", ...sources("src/api/v1/testing")])].filter(
+	[...reachable(["src/api/v1/testing.ts", "src/api/v1/testing-page.ts", ...sources("src/api/v1/testing")])].filter(
 		(file) => file.startsWith("src/") && !BASE_GRAPH.has(file),
 	),
 );
@@ -262,7 +288,7 @@ describe("p4's public API", () => {
 		const loose = readdirSync(join(APP, "src/api/v1"), { withFileTypes: true })
 			.filter((entry) => !entry.isDirectory())
 			.map((entry) => entry.name);
-		assert.deepEqual(loose.sort(), ["index.ts", "server.ts", "testing.ts", "web.ts", "worker.ts"]);
+		assert.deepEqual(loose.sort(), ["index.ts", "server.ts", "testing-page.ts", "testing.ts", "web.ts", "worker.ts"]);
 		const crossings = Object.keys(HOSTS).flatMap((host) => {
 			const own = new Set(apiFolder(host));
 			const others = Object.entries(HOSTS).flatMap(([name, starts]) => (name === host ? [] : starts));
@@ -328,6 +354,7 @@ describe("p4's public API", () => {
 		// The helpers that run built-in plugins' code: kept out of the base by what reaches them, not by a list.
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing.ts"));
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing/test-harness.ts"));
+		assert.ok(TESTING_ONLY.has("src/api/v1/testing/page/page-stand-ins.ts"));
 	});
 
 	it("a plugin's test (a recipe's too) imports its own files, /v1* and test/; a test under test/ imports no plugin's file", () => {
@@ -397,6 +424,21 @@ describe("p4's public API", () => {
 			),
 		);
 		assert.deepEqual(reexporting, []);
+	});
+
+	it("a page component neither imports nor calls withTicks: it reads its rights from the hold's held.can", () => {
+		// A component's rights are the hold's snapshot per grant (`held.can.<tick>`), new when the grant changes; a
+		// reference narrowed with `withTicks` stays the same object, so a memo keeps the old rights. Page logic in plain
+		// `.ts` files outside a contract (a drop's checks over a held reference) may still narrow.
+		const pages = [...sources("src"), ...sources("plugins")].filter(
+			(file) => !isTest(file) && (file.endsWith(".tsx") || /(^|\/)contract\.web\.ts$/.test(file)),
+		);
+		const offenders = pages.filter((file) => namesWithTicks(readFileSync(join(APP, file), "utf8"), file));
+		assert.deepEqual(
+			offenders,
+			[],
+			`read rights from \`held.can.<tick>\` in these, not withTicks: ${offenders.join(", ")}`,
+		);
 	});
 
 	it("contract files are .ts", () => {

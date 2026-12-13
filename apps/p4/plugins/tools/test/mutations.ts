@@ -173,8 +173,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "shown read-only, the switches can't be switched",
 		file: `${T}/switches.tsx`,
-		find: 'const edit = readOnly ? undefined : withTicks(ref, "edit");',
-		replace: 'const edit = withTicks(ref, "edit");',
+		find: "const edit = readOnly ? undefined : held.can.edit;",
+		replace: "const edit = held.can.edit;",
 		tests: WEB,
 		fails: "read only, off: none",
 	},
@@ -254,6 +254,22 @@ const MUTATIONS: readonly Mutation[] = [
 		find: 'if (located.value.kind !== "ready") throw noPlace(session);\n\t\t\t\tconst onPath = located.value.path.some(',
 		replace: 'const onPath = located.value.kind === "ready" && located.value.path.some(',
 		tests: ["plugins/tools/test/agent-tools.test.ts"],
+	},
+	{
+		rule: "a script's command is named by the exit code mode kept of it",
+		file: `${T}/coding-words.ts`,
+		find: ' ??\n\t\t\tKEPT_EXIT.exec(keptError(call) ?? "")?.[1];',
+		replace: ";",
+		tests: [`${T}/test/coding-words.test.ts`],
+		fails: "the kept exit names the code",
+	},
+	{
+		rule: "only a failed call without diagnostics carries a kept error",
+		file: `${T}/coding-words.ts`,
+		find: 'callFailed(call.status) && call.diagnostics.length === 0 && call.output !== ""',
+		replace: 'call.output !== ""',
+		tests: [`${T}/test/coding-words.test.ts`],
+		fails: "a command's own text is never an exit",
 	},
 ];
 

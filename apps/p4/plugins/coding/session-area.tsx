@@ -38,7 +38,7 @@ import { useThingPlace } from "./thing-place.ts";
  * from `moves`, the registry's side `entries`, `transcript` the transcript with its composer, and `stripEnd` what the
  * phone's strip ends with (Things · N).
  */
-export function SessionArea({
+export const SessionArea = memo(function SessionArea({
 	session,
 	conversation,
 	moves,
@@ -58,7 +58,7 @@ export function SessionArea({
 	const { grid, focused, act } = moves;
 	const names = useNames();
 	const panes: Pane[] = [
-		{ pane: TRANSCRIPT, title: t("chat"), Icon: ChatBubbleIcon, closable: false, render: () => transcript },
+		{ pane: TRANSCRIPT, title: t("chat"), icon: ChatBubbleIcon, closable: false, render: () => transcript },
 		...viewEntries(grid).flatMap(([pane, view]): Pane[] => {
 			const entry = view.kind === "part" ? entries.find((each) => each.part === view.part) : undefined;
 			if (view.kind === "part" && entry === undefined) return [];
@@ -66,7 +66,7 @@ export function SessionArea({
 				{
 					pane,
 					title: entry === undefined ? (names.of.get(pane) ?? t("loading")) : text(entry.title),
-					Icon: entry?.Icon,
+					icon: entry?.icon,
 					closable: true,
 					unseen: grid.unseen.includes(pane),
 					render: () => (
@@ -103,7 +103,7 @@ export function SessionArea({
 			)}
 		</div>
 	);
-}
+});
 
 /** The things' names as their `ThingName`s report them; a view's entry goes with the view. */
 function useNames(): {
@@ -222,5 +222,5 @@ function PlacedThing({
 	if (pick.kind === "loading") return <Skeleton data-coding-view-loading="" />;
 	if (pick.kind === "settings") return <Settings manage={CODING_MANAGE} target={target} titled="host" />;
 	if (pick.kind !== "view") return <NotAvailable />;
-	return <HostedView onPiece={onPiece} piece={piece} target={target} view={pick.shown.entry.view} />;
+	return <HostedView onPiece={onPiece} piece={piece} target={target} view={pick.shown.entry.id} />;
 }

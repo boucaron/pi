@@ -336,11 +336,25 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${P}/test/credential-sign-ins.test.ts`],
 	},
 	{
-		rule: "the page keeps only the current references' rows",
+		rule: "a model unchanged keeps its listed object: a change renders only its own row",
+		file: `${P}/model-picker.tsx`,
+		find: "listed: listedProviders(models, listing.listed)",
+		replace: "listed: listedProviders(models)",
+		tests: [`${P}/test/model-picker.test.tsx`],
+	},
+	{
+		rule: "a provider joining is left out while its hold loads: the rows shown stay, an open list stays open",
 		file: `${P}/contract.web.ts`,
-		find: "return new Map([...before].filter(([ref]) => current.has(ref)));",
-		replace: "return before;",
-		tests: [`${P}/test/contract.web.test.ts`],
+		find: "const shown = complete && (settled || answered === of);",
+		replace: "const shown = complete && settled;",
+		tests: [`${P}/test/contract.web.test.tsx`, `${P}/test/model-picker.test.tsx`],
+	},
+	{
+		rule: "a session's model rows are named as its list names them",
+		file: `${P}/contract.web.ts`,
+		find: "name: names[provider] ?? providerName,",
+		replace: "name: providerName,",
+		tests: [`${P}/test/contract.web.test.tsx`],
 	},
 	{
 		rule: "the search folds as names are",
@@ -558,6 +572,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "ranks[rank].unshift(model);",
 		tests: [`${P}/test/model-list.test.ts`],
 		fails: "equal ranks in the groups' order",
+	},
+	{
+		rule: "pi-ai's OAuth refusal outside a refresh asks for a sign-in again",
+		file: `${P}/model-provider-store.ts`,
+		find: "if (isOAuthRefusal(error) && (await settle(provider, row.token, { failedAt: epochNow() }, ctx))) {",
+		replace: "if (false) {",
+		tests: [`${P}/test/model-provider-store.test.ts`],
+		fails: "refused as needing a sign-in",
 	},
 ];
 

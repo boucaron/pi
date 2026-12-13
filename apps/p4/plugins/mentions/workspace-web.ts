@@ -15,15 +15,7 @@ import {
 	ThingKindsView,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import {
-	FolderIcon,
-	type Names,
-	useHeld,
-	useKindIcon,
-	useNames,
-	useRolePlaces,
-	useWatch,
-} from "@earendil-works/p4/v1/web";
+import { FolderIcon, type Names, useHeld, useKindIcon, useNames, useRolePlaces } from "@earendil-works/p4/v1/web";
 import { type ComponentType, createElement, useEffect, useMemo } from "react";
 import { WorkspaceMention, type WorkspaceSubject } from "./contract.ts";
 import { mentionType, type SourceItem, type SourceProps } from "./contract.web.ts";
@@ -34,8 +26,8 @@ import { rankLabel, topItems } from "./rank.ts";
 export function workspaceMentionPage(self: FacetSelf): void {
 	mentionType(self, WorkspaceMention, {
 		title: messages.message("workspaces"),
-		Icon: FolderIcon,
-		Source: WorkspaceSource,
+		icon: FolderIcon,
+		source: WorkspaceSource,
 		open: ({ workspace }) => ({ kind: "target", target: { kind: "workspace", workspace } }),
 		scope: ({ workspace }) => ({ workspace }),
 		describe: () => messages.message("workspaceMention"),
@@ -47,12 +39,16 @@ export type Place = {
 	readonly workspace: WorkspaceId;
 	readonly label: string;
 	readonly hint: string | undefined;
-	readonly Icon: ComponentType;
+	readonly icon: ComponentType;
 };
+
+/** What the source reads of the kinds: the workspace kinds. */
+const WORKSPACE_KINDS = ["workspaceKinds"] as const;
 
 /** The workspaces matching the query, once the kinds that hold workspaces are known. */
 function WorkspaceSource(props: SourceProps<WorkspaceSubject>) {
-	const kinds = useWatch(useHeld(ThingKindsView, {})?.workspaceKinds);
+	const view = useHeld(ThingKindsView, {}, WORKSPACE_KINDS);
+	const kinds = view.kind === "ready" ? view.held.data.workspaceKinds : undefined;
 	const holding = useMemo(
 		() => (kinds === undefined ? undefined : Object.values(kinds).filter((kind) => !kind.leaf)),
 		[kinds],
@@ -109,7 +105,7 @@ export function placesOf(
 			workspace: row.workspace,
 			label: names.place(row.kind, row.name),
 			hint: above === "" ? undefined : above,
-			Icon: iconOf(row.kind),
+			icon: iconOf(row.kind),
 		};
 	});
 }
@@ -128,7 +124,7 @@ export function matchingPlaces(
 ): readonly SourceItem<WorkspaceSubject>[] {
 	const bare = query.trim() === "";
 	const items: SourceItem<WorkspaceSubject>[] = [];
-	for (const { workspace, label, hint, Icon } of places) {
+	for (const { workspace, label, hint, icon: Icon } of places) {
 		if (workspace === own) continue;
 		const score = rankLabel(query, label);
 		if (!bare && score < MATCH_MIN) continue;
@@ -137,7 +133,7 @@ export function matchingPlaces(
 			subject: { workspace },
 			label,
 			...(hint === undefined ? {} : { hint }),
-			Icon,
+			icon: Icon,
 			score,
 		});
 	}

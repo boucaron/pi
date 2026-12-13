@@ -1,6 +1,6 @@
 // A machine's terminals in its Settings (the part every machine kind's Settings part ends with, `MachineSettingsParts`):
 // this Pi's kept terminals on the machine as `MachineTerminals { workspace, machine }` lists them, in two groups. In
-// sessions: each with its session (a link to it while it is a workspace). Not in a session: terminals that outlived
+// sessions: each with its session (opening it while it is a workspace the reader sees). Not in a session: terminals that outlived
 // their session (archived or removed while the machine was away, or their row lost), found here so none runs unseen.
 // Each row: its number and name, then where it opened and since when, or how it ended; Kill unless read only, asking
 // first. Nothing for a person the object doesn't admit (no Use on the machine), or while it loads.
@@ -13,14 +13,10 @@ import {
 	RowHeading,
 	RowList,
 	RowNote,
-	targetPath,
-	useHeldOutcome,
-	useLinkHref,
-	useLive,
+	useHeld,
+	useLinks,
 	useMessages,
 	useNarrowViewport,
-	usePathRows,
-	useWatch,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import type { MachineSettingsPartProps } from "@earendil-works/p4/v1/web/environments";
@@ -30,17 +26,17 @@ import styles from "./machine-terminals.module.css";
 import { messages } from "./messages.ts";
 import { type KeptOwnerRow, type MachineTerminalRow, MachineTerminals } from "./own.ts";
 
-/** What the part's hold follows: the machine's list, in its first answer. */
-const FOLLOW = ["terminals"] as const;
+/** What the part reads: the machine's list, in its hold's first answer. */
+const READ = ["terminals"] as const;
 
 /** The part (see the file's head). */
 export function MachineTerminalsPart({ workspace, machine, readOnly }: MachineSettingsPartProps) {
 	const { t } = useMessages(messages);
-	const held = useHeldOutcome(MachineTerminals, { workspace, machine }, { follow: FOLLOW });
-	const terminals = useLive(held.kind === "held" ? held.ref : undefined);
-	const rows = useWatch(terminals?.terminals);
+	const hold = useHeld(MachineTerminals, { workspace, machine }, READ);
 	const [asking, setAsking] = useState<MachineTerminalRow>();
-	if (terminals === undefined || rows === undefined) return null;
+	if (hold.kind !== "ready") return null;
+	const rows = hold.held.data.terminals;
+	const { kill: killKept } = hold.held.plain;
 	const kill = readOnly ? undefined : setAsking;
 	const group = (owner: KeptOwnerRow["kind"], heading: string) => {
 		const shown = rows.filter((row) => row.owner.kind === owner);
@@ -70,7 +66,7 @@ export function MachineTerminalsPart({ workspace, machine, readOnly }: MachineSe
 					act={t("killAct")}
 					data={{ "data-terminals-kept-confirm": asking.kept }}
 					onClose={() => setAsking(undefined)}
-					onConfirm={(ctx) => terminals.kill({ kept: asking.kept }, ctx)}
+					onConfirm={(ctx) => killKept({ kept: asking.kept }, ctx)}
 					text={
 						asking.owner.kind === "session" && asking.owner.name !== ""
 							? t("killKeptSession", asking.owner.name)
@@ -142,19 +138,22 @@ function KeptRow({
 	);
 }
 
-/** A kept terminal's session: a link to it while it is a workspace, else its name (or that it can't be seen). */
+/**
+ * A kept terminal's session: while it is a workspace the reader sees, a link to it in the app drawing the page (its
+ * arrival address, by id: the list reads nothing while it renders), else its name: that it can't be seen (no link to
+ * offer: it would be refused), or that it is archived.
+ */
 function SessionName({ owner }: { readonly owner: Extract<KeptOwnerRow, { readonly kind: "session" }> }) {
 	const { t } = useMessages(messages);
-	const href = useLinkHref();
-	const target = { kind: "workspace", workspace: owner.session } as const;
-	const path = usePathRows(owner.live ? target : undefined);
-	const name = owner.name === "" ? t("keptHiddenSession") : owner.name;
-	if (!owner.live) return <>{t("keptArchived", name)}</>;
-	if (path.kind !== "ready") return <>{name}</>;
-	const workspaces = path.rows.map((row) => row.workspace);
+	const links = useLinks();
+	if (owner.name === "") return <>{owner.live ? t("keptHiddenSession") : t("keptArchived", t("keptHiddenSession"))}</>;
+	if (!owner.live) return <>{t("keptArchived", owner.name)}</>;
 	return (
-		<Link data-terminals-kept-session={owner.session} href={href(targetPath(workspaces, target))} variant="inherit">
-			{name}
+		<Link
+			data-terminals-kept-session={owner.session}
+			href={links.href({ kind: "workspace", workspace: owner.session })}
+		>
+			{owner.name}
 		</Link>
 	);
 }

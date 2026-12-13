@@ -27,35 +27,41 @@ Pi: while none answers, it waits, and its window says to start one with `p4`. Th
 ## Test
 
 ```sh
-scripts/ui-tests                                         # the UI tests (or ⌘U in Xcode; the scheme Pi runs only them)
-scripts/ui-tests -only-testing:PiUITests/PiUITests/<test>
+xcodebuild test -scheme Pi -testPlan UITests             # the UI tests (or ⌘U in Xcode: the scheme Pi's test plan)
+xcodebuild test -scheme Pi -testPlan UITests -only-testing:PiUITests/PiUITests/<test>
+xcodebuild test -scheme Pi -testPlan PackagedApp -derivedDataPath build/apptests   # the packaged app's start (build/Pi.app, else TEST_RUNNER_PI_APP=<app>; package-app.sh runs it)
 scripts/test-pikit.sh                                    # the package's tests, no Xcode project (windows open briefly, no pointer; in Xcode: the scheme PiKit)
 scripts/test-scripts.sh                                  # the release scripts' tests (scripts/test/)
 shellcheck scripts/*.sh scripts/test/*.sh && shfmt -d scripts   # the scripts' lint and format
 scripts/check-ts.sh                                      # scripts/contents.ts: tsc and Biome (after `npm ci --ignore-scripts` at the root)
-xcrun swift-format lint --strict -r PiKit App UITests scripts   # the Swift files' lint, as test-pikit.sh runs it first
-xcrun swift-format format -i -r PiKit App UITests scripts         # applies the format
+xcrun swift-format lint --strict -r PiKit App UITests AppTests scripts   # the Swift files' lint, as test-pikit.sh runs it first
+xcrun swift-format format -i -r PiKit App UITests AppTests scripts         # applies the format
 ```
 
-`scripts/ui-tests` runs `xcodebuild test -scheme Pi -derivedDataPath build/dd` with the arguments given, under a
-supervisor so that a run never outlives its caller (XCUITest's runner and the app are launched by launchd, not by
-xcodebuild): it ends the run when its caller goes away, when it is interrupted, or after 30 minutes (exit 124), and
-stops what the run left. One run at a time, across checkouts: it holds `/tmp/p4-mac-ui.lock`. Its header says how.
-Xcode's ⌘U and a bare `xcodebuild test` take no lock and have no supervisor.
-`scripts/test-ui-tests-interrupts.sh` checks it with stand-ins (`scripts/test-scripts.sh` runs it).
+The UI tests start their own p4 from this checkout's source, one per test class (`UITests/Support/P4.swift`; after
+`npm ci --ignore-scripts && npm run build` at the root), on the Node `P4_NODE` names, else Homebrew's: the tests'
+runner has launchd's `PATH`. Give it to xcodebuild as `TEST_RUNNER_P4_NODE=<path>` in its environment, to ⌘U as
+`P4_NODE` in the scheme's or the test plan's environment. Each p4 runs in a home of its own, `/tmp/p4ui-XXXX`, and the
+app is launched with it (`CFFIXED_USER_HOME`), so it shows that p4's default Pi; user defaults do not follow it, so the
+tests refuse a stored `PiDataDirectory`. p4 ends with the tests' runner, also when the run is interrupted or killed;
+the runner is unsandboxed for that (`Config/UITestRunner.entitlements`). The test plan (`TestPlans/UITests.xctestplan`)
+gives each test 5 minutes. One UI-test run at a time: a second one at once fails (the screen, automation mode) and
+leaves nothing behind.
+
+A run ended mid-test can leave testmanagerd (XCTest's per-user daemon) not answering: the next run fails with "Timed
+out … while initiating control session with daemon" or "The test runner hung before establishing connection". Once no
+other test runs, `pkill -KILL -x testmanagerd`; launchd starts a fresh one.
 
 Per change, the package's tests and the UI tests the change concerns (`-only-testing:PiUITests/PiUITests/<test>`); the
-whole UI suite in a complete review (owner, 2026-12-04). The scheme's Test action starts a p4 from this checkout for the
-UI tests and stops it after them (`scripts/ui-test-pi.sh`, with the Node on the `PATH`, nvm's or Homebrew's): the tests'
-runner is sandboxed and cannot start one. The tests take the screen while they run, and need an unlocked Mac in
-automation mode: once, `sudo automationmodetool enable-automationmode-without-authentication`. They set the
+whole UI suite in a complete review (owner, 2026-12-04). The tests take the screen while they run, and need an unlocked
+Mac in automation mode: once, `sudo automationmodetool enable-automationmode-without-authentication`. They set the
 full-screen bar's mode at launch (`-fullScreenBar`, in the arguments domain), so the dev app's user defaults keep what a
 person chose. The page's side of the bridge is tested in p4's browser tests (`apps/p4/plugins/host-bridge/test/`).
 
 `scripts/test-pikit.sh` runs `swift test` (arguments passed on, `--filter` for one suite) and fails unless Swift
 Testing reported a run that passed (its header says why). `scripts/test-scripts.sh` runs the release scripts' tests,
 Bash files in `scripts/test/` (one per script), each test under `scripts/bounded 300`, on fixtures made from Sparkle's
-package artifact.
+package artifact; the scripts' tests in Swift are `PiKit/Tests/Scripts/`, which `test-pikit.sh` runs.
 
 The checks of the sources, which CI's test job runs too:
 
@@ -66,10 +72,11 @@ The checks of the sources, which CI's test job runs too:
   file-wide: SC2154 in `scripts/test/*.sh`, whose `$scratch`, `$feed`, `$key` and `$dl` are `test/lib.sh`'s, which
   `test-scripts.sh` sources first; ShellCheck checks each file alone.
 - **Swift:** swift-format (Xcode's, `.swift-format`: its defaults, tabs, 120 columns, the documentation rules on), over
-  `PiKit`, `App`, `UITests` and `scripts` (its Swift programs, until they move into `p4mac`). `test-pikit.sh` lints
-  with `--strict` before the tests and fails on any finding, as on a lint that cannot run. swift-format breaks no
-  comment or string literal: those stay within 120 columns by hand (a comment reflowed, a literal split with `+` or a
-  multi-line literal's line continuation), except a string catalog's key, which stays whole.
+  `PiKit`, `App`, `UITests`, `AppTests` and `scripts` (its Swift programs, until they move into `p4mac`).
+  `test-pikit.sh` lints with `--strict` before the tests and fails on any finding, as on a lint that cannot run.
+  swift-format breaks no comment or string literal: those stay within 120 columns by hand (a comment reflowed, a
+  literal split with `+` or a multi-line literal's line continuation), except a string catalog's key, which stays
+  whole.
 - **TypeScript:** `scripts/contents.ts`, until it moves to Swift, against `tsconfig.json` (type stripping's rules) and
   `biome.json` (apps/p4's linter settings), with the checkout's tsc and Biome (`scripts/check-ts.sh`).
 
@@ -149,7 +156,7 @@ update channel in the environment, `PI_FEED_URL` and `PI_SPARKLE_PUBLIC_KEY`, fo
 app, and for the signature, which checks them ("Updates").
 
 The app carries its own Node and this commit's p4 (ERNDL-1375) in `Contents/Resources/runtime/`. `package-app.sh` runs
-four scripts, one per step of CI's jobs (ERNDL-1089), then `scripts/start-test.sh` ("Starting the Pi", below):
+four scripts, one per step of CI's jobs (ERNDL-1089), then the `PackagedApp` test plan ("Starting the Pi", below):
 
 - `scripts/payload.sh` builds the payload: Node v26.13.1, the official build checked against its pinned sha256
   (`scripts/node.env`); the `node_modules` of `npm run release:p4:local`'s isolated install, built by that Node (p4, its
@@ -209,12 +216,19 @@ the Windows app, and a start is the Pi's, which all its windows share.
   answer gets Start Pi. A start that ended ends the windows' wait for the Pi at once (that wait's second counts no
   more).
 
-`scripts/start-test.sh <Pi.app>` checks it end to end on the packaged app (`package-app.sh` runs it; it takes the
-screen, as the UI tests do): launched through Launch Services, as a person launches it, on a new data directory, the
-app copies its runtime, starts p4 from it and shows the page; the Pi outlives its quit; the next launch uses it (its log
-says it attached). It prints how long each step took. On every way out its `clean` quits what it launched, stops the Pi
-and removes the runtime's copy it made once the Pi stopped (`StartTestScriptTests`). A window off screen (another app
-in full screen) shows no page: WebKit draws nothing there, so the run waits until it comes on screen.
+`AppTests/LaunchTests.swift` checks it end to end on the packaged app (the `PackagedApp` test plan, which
+`package-app.sh` runs; it takes the screen, as the UI tests do): launched in a home of its own,
+`/private/tmp/p4app-XXXX` (`CFFIXED_USER_HOME`), on a data directory there, the app copies its runtime into that home,
+starts p4 from the copy and shows the page; the Pi outlives its ⌘Q; the next launch uses it (its log says it attached).
+It prints how long each step took. When the test ends, also when its run is interrupted or killed, a wrapper kills that
+home's own processes (the app, the Pi running from the copy) and removes it (`AppTests/Support/PackagedApp.swift`); it
+keeps the home, and the test fails, when a launch under way never brought its app or the lookup of the processes failed,
+as they may still come or run. It refuses to run while another app with the bundle id of the app under test runs (a
+Debug build, another packaged one): the launch would end it or fail. XCTest points the app's `DYLD_FRAMEWORK_PATH` and
+`DYLD_LIBRARY_PATH` at the test products, which an ad hoc app without the hardened runtime honours: the test empties
+both, and runs in derived data of its own (`build/apptests`), with no Debug products. A window off screen (another app
+in full screen) shows no page, as WebKit draws nothing there: the wait fails, with the app's log, the Pi's server log
+and a screenshot attached.
 
 ## CI
 
@@ -301,8 +315,8 @@ A channel holds its feed (`<channel>/appcast.xml`) and its files (`<channel>/fil
 as JSON (`<channel>`). The job holds the channel's Sparkle key and its OIDC tokens for dl, nothing else, and runs:
 
 - `scripts/sparkle-tools.sh`: Sparkle's command-line tools of the version the app embeds, from Sparkle's Swift package
-  artifact checked against the sha256 in `scripts/sparkle.env` (`scripts/test/sparkle-tools.sh` keeps it,
-  `PiKit/Package.swift` and `scripts/sparkle-files.txt` one version);
+  artifact checked against the sha256 in `scripts/sparkle.env` (one version with `PiKit/Package.swift` and
+  `scripts/sparkle-files.txt`);
 - `scripts/appcast.sh`: reads the channel's feed, which must be in the state the job found the channel in, checks its
   signature and every build it lists, downloads the DMGs of the 7 newest and checks each against its item, and refuses a
   build not newer than those, following another feed or for another minimum macOS (Sparkle would then keep the older
@@ -324,8 +338,8 @@ and a re-run of this run after it published fails, for a person to look.
 A delta is small only if a build changes no file it need not change: Sparkle compares file by file, and a file with an
 extended attribute holding a code signature makes no delta at all (only Mach-O files and bundles are signed, by
 `sign-app.sh`). `scripts/test/appcast.sh` runs `appcast.sh` against a stand-in of dl on the loopback
-(`scripts/test/stand-in-dl.py`) with the Sparkle tools of PiKit's resolved package; `scripts/test/publish.sh` and
-`scripts/test/channel.sh` run the other two against stand-ins of dl and GitHub.
+(`scripts/test/stand-in-dl.py`) with the Sparkle tools of PiKit's resolved package; `scripts/test/publish.sh` runs
+`publish.sh` against it.
 
 ## Known limits
 
@@ -370,10 +384,10 @@ extended attribute holding a code signature makes no delta at all (only Mach-O f
   traces of `apps/p4/plugins/host-bridge/spec/reference-window.ts`; the bridge's wire format is
   `apps/p4/plugins/host-bridge/spec/schemas.ts`, and the unit tests load its shared stand-in page and conformance cases
   from `apps/p4/plugins/host-bridge/spec/fixture/`. Each file says what it is for in its first comment.
-- `Pi.xcodeproj`: a thin project with the app target (`App/`: the entry point, the icon and the asset catalog) and the
-  UI tests (`UITests/`). Swift Package Manager alone builds no app bundle and runs no UI tests. Its build settings are
-  all in `Config/*.xcconfig`, its folders are synchronized with the disk, so adding a file never changes the project
-  file.
+- `Pi.xcodeproj`: a thin project with the app target (`App/`: the entry point, the icon and the asset catalog), the
+  UI tests (`UITests/`) and the packaged app's tests (`AppTests/`). Swift Package Manager alone builds no app bundle
+  and runs no UI tests. Its build settings are all in `Config/*.xcconfig`, its folders are synchronized with the disk,
+  so adding a file never changes the project file.
 - The bundle identifier is `com.earendil.pi.dev`, so it never collides with an installed app (`com.earendil.pi`).
 - **Debug › Full-Screen Bar** switches how the bar with the window buttons behaves over a full-screen window, kept as
   the user default `fullScreenBar`: `transparent` (the default; the page keeps its top bar in the bar's row, the app

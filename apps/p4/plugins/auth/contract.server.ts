@@ -4,6 +4,8 @@
 import {
 	type AuthEvent,
 	type AuthPrompt,
+	type AuthRedirect,
+	type AuthRedirectRequest,
 	type Ctx,
 	invalid,
 	type JsonValue,
@@ -48,15 +50,23 @@ export const OAuthReturnReceiver = authPlugin.registry<OAuthReturnHandler, OAuth
 	{ version: 1 },
 );
 
-/** What a flow asks and tells the person while it runs (pi-ai's login interaction). */
+/**
+ * What a flow asks and tells the person while it runs (pi-ai's login interaction). An attempt a person's page started
+ * over HTTP (Auth's start, an MCP server's) also catches the browser's redirect (`catchRedirect`) on Pi's own callback
+ * route, where the provider accepts that address: pi-ai's browser flows take it as they are.
+ */
 export type CredentialInteraction = {
 	readonly signal: AbortSignal;
 	prompt(prompt: AuthPrompt): Promise<string>;
 	notify(event: AuthEvent): void;
+	catchRedirect?(request: AuthRedirectRequest): Promise<AuthRedirect | undefined>;
 };
 
-/** One way a flow signs in: its id (`"oauth"`, `"api_key"`) and its label. */
-export type CredentialMethod = { readonly method: string; readonly label: MessageData };
+/**
+ * One way a flow signs in: its id (`"oauth"`, `"api_key"`), its label, and whether it starts by sending the browser
+ * to the provider's page (`browser`: the sign-in form opens a tab as the person presses Sign in).
+ */
+export type CredentialMethod = { readonly method: string; readonly label: MessageData; readonly browser?: true };
 
 /**
  * A sign-in flow: its name (a kind's flow is named as the kind, `flowOf`), how it signs in, and running it by `method`
@@ -64,16 +74,24 @@ export type CredentialMethod = { readonly method: string; readonly label: Messag
  * on the server until a make or a sign-in again adopts it). A person's page starts only a sign-in for no thing; one for
  * a thing is started by its kind's server code (`CredentialSignIns.start`), behind the thing's own tick, so a flow
  * checks no person. An attempt makes nothing: whoever adopts it checks the person may (a make's Make, a tick).
+ * `failures` says whose words its failures are: `own`, written for the person (the MCP server's), shown as they are;
+ * `pi-ai` (the default), pi-ai's login's, written for a terminal and possibly carrying what a provider's server answered,
+ * so Auth passes on only what its table of pi-ai's failures keeps and says any other in general words. The default is
+ * the safe one: a flow that forgets to say loses its wording, never leaks a provider's answer (a token endpoint's body).
  */
 export type CredentialFlow = {
 	readonly flow: FlowName;
 	readonly methods: readonly CredentialMethod[];
+	readonly failures?: "pi-ai" | "own";
 	run(
 		interaction: CredentialInteraction,
 		options: {
 			readonly method: string;
 			readonly thing: ThingId | null;
-			/** The browser's admitted HTTPS origin, trusted by the server code that starts the attempt. */
+			/**
+			 * The origin Chord admitted the attempt's HTTP start from (`http://127.0.0.1:<port>` on this machine, else
+			 * `https:`), trusted by the server code that starts the attempt; none for a start over the page's link.
+			 */
 			readonly browserOrigin?: string;
 		},
 		ctx: Ctx<P4Principal>,
@@ -85,8 +103,8 @@ export const CredentialFlows = authPlugin.registry<
 	readonly CredentialFlow[],
 	ReadonlyMap<FlowName, TableItem<CredentialFlow>>
 >("credential-flows", {
-	// 2: `run` gets the attempt's `thing`.
-	version: 2,
+	// 2: `run` gets the attempt's `thing`; 3: a flow's `failures`.
+	version: 3,
 });
 
 /**
@@ -108,8 +126,8 @@ export const Adopted = obj({
  */
 export const CredentialSignIns = authPlugin.local("credential-sign-ins", {
 	// 2: a sign-in for a thing (`start`'s `thing`, an attempt's); 3: a held sign-in's `source`.
-	// 4: an optional admitted browser origin on the server-only start.
-	version: 4,
+	// 4: an optional admitted browser origin on the server-only start. 5: a choice's `default` (its attempt's prompt).
+	version: 5,
 	params: { person: PersonId },
 	members: {
 		/** The person's current sign-in: running, finished (its credential waiting), or ended; `null`: none. */

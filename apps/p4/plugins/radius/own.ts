@@ -2,8 +2,9 @@
 // imports them.
 
 import { arr, method, nul, obj, opt, Server, type Static, str, WorkspaceId } from "@earendil-works/p4/v1";
-import type { ProviderTypeId } from "@earendil-works/p4/v1/providers";
-import { ListedMachine, RadiusMachineId, RadiusServerId } from "./contract.ts";
+import { flowOf } from "@earendil-works/p4/v1/auth";
+import { builtInKindOf, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
+import { ListedMachine, RadiusAccount, RadiusMachineId, RadiusServerId } from "./contract.ts";
 import { radiusPlugin } from "./plugin.ts";
 
 /** The file namespace of machine `machine`'s environments (`FileSystem.id`): the same on the server and workers. */
@@ -56,6 +57,16 @@ export const RadiusTargets = radiusPlugin.remote("targets", {
 	methods: { target: method(undefined, RadiusTarget) },
 });
 
-/** pi-ai's id of the Radius provider, whose models and request code the Radius model provider uses. */
+/** pi-ai's id of the Radius provider: a Radius account's, whose sign-in the commands run. */
 // pi-ai's provider id, written out here once: the brand is made here.
 export const RADIUS_PROVIDER = "radius" as ProviderTypeId;
+
+/** The same kind for a provider linked to Global Radius and one with its own sign-in. */
+// Radius is one of pi-ai's built-in providers (the providers plugin pins its list to pi-ai's).
+export const RadiusLogin = builtInKindOf(RADIUS_PROVIDER)!;
+
+/** Auth resumes attempts by flow. Home must never adopt an attempt meant for a standalone provider. */
+export const LOGIN_FLOW = flowOf(RadiusAccount);
+
+/** The Settings face, as a view host takes it. */
+export const SETTINGS = { kind: "settings" } as const;

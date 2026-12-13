@@ -56,7 +56,7 @@ import { StepsView } from "./steps-view.tsx";
 import { type TranscriptParts, TranscriptView } from "./transcript-view.tsx";
 
 export default defineFacet((host, self) => {
-	pluginTitle(self, { plugin: transcriptPlugin.name, title: messages.message("plugin"), Icon: ForumIcon });
+	pluginTitle(self, { plugin: transcriptPlugin.name, title: messages.message("plugin"), icon: ForumIcon });
 	host.serve(EntryRenderers, {
 		compose: (table, { report }) => collectedByKey<EntryRendererEntry>(table, (entry) => entry.kind, report),
 	});
@@ -74,24 +74,24 @@ export default defineFacet((host, self) => {
 		componentOf(SenderLine, MessageSenderLine),
 		componentOf(AttachDrop, AttachDropZone),
 	]);
-	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, Detail: ScriptDetail });
+	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, detail: ScriptDetail });
 	self.contribute(SessionParts, [
 		sidePart({
 			token: StepsPane,
 			title: messages.message("stepsTitle"),
-			Icon: StepsIcon,
+			icon: StepsIcon,
 			component: (props: SidePartProps<StepsSpot | undefined>) => <StepsView {...props} models={models} />,
 			route: stepsRoute,
 			opens: "open",
 		}),
 	]);
 	workspaceView(self, {
-		view: SessionView,
+		id: SessionView,
 		title: messages.message("sessionView"),
-		View: SessionScreen,
+		component: SessionScreen,
 		route: sessionRoute,
 		kinds: [SessionWorkspace],
 	});
 	self.contribute(Translations, messages.translations);
-	preferenceView(self, { preference: DetailLevel, title: messages.message("detail"), View: DetailPicker });
+	preferenceView(self, { preference: DetailLevel, title: messages.message("detail"), component: DetailPicker });
 });

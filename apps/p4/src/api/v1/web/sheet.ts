@@ -12,7 +12,7 @@
 // owner's rule: called once the operation that produced them ended (`page-history.ts`). Browser only; the coordinator
 // takes the window it works on, so its tests give it a recorded one.
 
-import { useEffect, useId, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useSyncExternalStore } from "react";
 import {
 	type EntryChange,
 	type HistoryWindow,
@@ -37,19 +37,37 @@ export type Sheet = {
 	isOpen(id: string): boolean;
 };
 
-/** One component's sheets on the page's coordinator; they close when the component unmounts. */
+/**
+ * One component's sheets on the page's coordinator; they close when the component unmounts. `open` and `close` are one
+ * function each for the component's life; the object is new only when this component's open sheets change (another
+ * component's don't change it), so a memo keyed on it reads `isOpen` again exactly then. `isOpen` asks the coordinator
+ * at the call: an `ended` callback or an async handler reads the sheets as they are then, not as at the render.
+ */
 export function useSheet(): Sheet {
 	const owner = useId();
 	const sheets = sheetsOf(window);
-	useSyncExternalStore(sheets.subscribe, sheets.version);
+	// This component's open sheets, bottom first: the same array until one of them opens or closes.
+	const shown = useRef<readonly string[]>(NONE_OPEN);
+	const keys = useSyncExternalStore(sheets.subscribe, () => {
+		const now = sheets.openOf(owner);
+		if (now.length !== shown.current.length || now.some((key, at) => key !== shown.current[at])) shown.current = now;
+		return shown.current;
+	});
 	// A component gone while its sheets are open or opening takes them with it.
 	useEffect(() => () => sheets.release(owner), [sheets, owner]);
-	return {
-		open: (id, options) => sheets.open(`${owner}:${id}`, options?.ended),
-		close: () => sheets.close(owner),
-		isOpen: (id) => sheets.isOpen(`${owner}:${id}`),
-	};
+	const open = useCallback(
+		(id: string, options?: { readonly ended?: () => void }) => sheets.open(`${owner}:${id}`, options?.ended),
+		[sheets, owner],
+	);
+	const close = useCallback(() => sheets.close(owner), [sheets, owner]);
+	const isOpen = useCallback((id: string) => sheets.isOpen(`${owner}:${id}`), [sheets, owner]);
+	// `keys` only marks a change of this component's sheets: a new object then, though every member stays.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `keys` is the change the object stands for.
+	return useMemo(() => ({ open, close, isOpen }), [open, close, isOpen, keys]);
 }
+
+/** No sheet open. */
+const NONE_OPEN: readonly string[] = [];
 
 /** The marker a stack's entry carries in `history.state`, beside what the entry under it had. */
 export const SHEET_STATE = "p4sheet";
@@ -78,7 +96,6 @@ export class SheetCoordinator {
 	#entry = "";
 	#base = "";
 	#opening: Opening | undefined;
-	#version = 0;
 	readonly #listeners = new Set<() => void>();
 
 	constructor(window: HistoryWindow) {
@@ -100,9 +117,6 @@ export class SheetCoordinator {
 		this.#listeners.add(changed);
 		return () => this.#listeners.delete(changed);
 	};
-
-	/** A number that changes with every change of the open sheets. */
-	readonly version = (): number => this.#version;
 
 	/** The open sheets' keys, bottom first. */
 	get stack(): readonly string[] {
@@ -181,6 +195,13 @@ export class SheetCoordinator {
 		return this.#stack.some((open) => open.key === key);
 	}
 
+	/** The keys of `owner`'s open sheets, bottom first: one empty array for an owner with none, else a new array. */
+	openOf(owner: string): readonly string[] {
+		const prefix = `${owner}:`;
+		if (!this.#stack.some(({ key }) => key.startsWith(prefix))) return NONE_OPEN;
+		return this.#stack.flatMap(({ key }) => (key.startsWith(prefix) ? [key] : []));
+	}
+
 	/** Closes the sheets from stack index `to` up; with none left, the page goes back to the entry under the stack. */
 	#close(to: number): void {
 		this.#set(this.#stack.slice(0, to));
@@ -245,7 +266,6 @@ export class SheetCoordinator {
 		if (stack.length === this.#stack.length) return;
 		const gone = this.#stack.slice(stack.length);
 		this.#stack = stack;
-		this.#version += 1;
 		for (const changed of this.#listeners) this.#history.later(changed);
 		for (const { ended } of gone) if (ended !== undefined) this.#history.later(ended);
 	}

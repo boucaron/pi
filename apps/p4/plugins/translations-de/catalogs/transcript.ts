@@ -66,6 +66,14 @@ export const catalog = {
 		working: "Arbeitet…",
 		thinking: "Denkt nach…",
 		steps: (count: number) => (count === 1 ? "1 Schritt" : `${count} Schritte`),
+		stepTime: (ms: number) =>
+			ms < 1000
+				? `${Math.round(ms)} ms`
+				: ms < 10_000
+					? `${(Math.floor(ms / 100) / 10).toFixed(1).replace(".", ",")} s`
+					: ms < 60_000
+						? `${Math.floor(ms / 1000)} s`
+						: `${Math.floor(ms / 60_000)} min ${String(Math.floor(ms / 1000) % 60).padStart(2, "0")} s`,
 		elapsed: (seconds: number) =>
 			seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${String(seconds % 60).padStart(2, "0")} s`,
 		joined: (parts: readonly string[]) =>
@@ -97,6 +105,7 @@ export const catalog = {
 		error: "Fehler",
 		images: (count: number) => (count === 1 ? "Bild" : "Bilder"),
 		noOutput: "Keine Ausgabe.",
+		outputNotKept: "Die Ausgabe dieses Aufrufs wird nach seinem Ende nicht aufbewahrt.",
 		runningNow: "Läuft…",
 		copy: "Kopieren",
 		message: "Nachricht",
@@ -163,6 +172,12 @@ export const catalog = {
 		showLess: "Weniger anzeigen",
 		imageOf: (index: number, count: number) => `Bild ${index} von ${count}`,
 		morePictures: (count: number) => `+${formatNumber(count)}`,
+		pictureCount: (index: number, count: number) => `${formatNumber(index)} von ${formatNumber(count)}`,
+		pictureActions: "Aktionen",
+		pictureDownload: "Herunterladen",
+		pictureClose: "Schließen",
+		picturePrevious: "Vorheriges Bild",
+		pictureNext: "Nächstes Bild",
 		queuedSteer: "Wartend (Steuerung)",
 		queuedFollowUp: "Wartend (Folgenachricht)",
 		editQueued: "Bearbeiten",

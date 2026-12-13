@@ -6,8 +6,10 @@
 // a cancel, its time running out, or the object's end (a reload, the person's last page gone a while). Server code
 // holds a credential the same way for a model provider it makes (`hold`), perhaps with its source (an environment
 // variable its key follows: the login import's). `CredentialSignIn` forwards a person's page to their own object, for
-// a sign-in for no thing (one for a thing starts through it). A flow its plugin replaced or removed (a reload)
-// interrupts the attempt running it, so the old code's work (a listener) stops, and drops its unadopted result.
+// a sign-in for no thing (one for a thing starts through it). An attempt started over HTTP (Auth's start route, an MCP
+// server's) knows the browser's admitted origin: its flow's interaction catches the browser's redirect there
+// (`redirect-catcher.ts`). A flow its plugin replaced or removed (a reload) interrupts the attempt running it, so the
+// old code's work (a listener) stops, and drops its unadopted result.
 
 import {
 	type Admission,
@@ -28,10 +30,17 @@ import {
 	sleep,
 	type ThingId,
 	untilAborted,
+	uuidv7,
 	type Watchable,
 } from "@earendil-works/p4/v1";
 import { ModelsError } from "@earendil-works/p4/v1/server";
-import { type CredentialFlow, CredentialFlows, CredentialSignIns } from "./contract.server.ts";
+import {
+	type CredentialFlow,
+	CredentialFlows,
+	type CredentialInteraction,
+	CredentialSignIns,
+	type OAuthReturnHandler,
+} from "./contract.server.ts";
 import {
 	type Attempt,
 	type AttemptId,
@@ -43,6 +52,8 @@ import {
 	type PromptId,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { publicText } from "./pi-ai-texts.ts";
+import { redirectCatcher } from "./redirect-catcher.ts";
 
 /** How long a sign-in may take before it ends. */
 const DEADLINE_MS = 10 * 60_000;
@@ -71,7 +82,7 @@ type Held = {
 };
 
 /** Serves `CredentialSignIns` and `CredentialSignIn` on `host`. */
-export function serveCredentialSignIns(host: FacetHost<P4Principal>): void {
+export function serveCredentialSignIns(host: FacetHost<P4Principal>, returns: OAuthReturnHandler): void {
 	// One object per person (its params): what it holds is theirs alone.
 	host.serve(
 		CredentialSignIns,
@@ -160,7 +171,7 @@ export function serveCredentialSignIns(host: FacetHost<P4Principal>): void {
 						// A start may lose its caller or its requested flow while waiting its turn or for the old attempt.
 						const flow = checkStart();
 						// A new attempt's id, made here.
-						const running = new Running(crypto.randomUUID() as AttemptId, flow, lifetime.signal);
+						const running = new Running(uuidv7() as AttemptId, flow, lifetime.signal);
 						current = running;
 						const base = { attempt: running.attempt, flow: name, method, thing: thing ?? null };
 						let state: Attempt = { status: "working", ...base, prompt: null, notices: [] };
@@ -180,7 +191,7 @@ export function serveCredentialSignIns(host: FacetHost<P4Principal>): void {
 									thing: base.thing,
 									...(browserOrigin === undefined ? {} : { browserOrigin }),
 								};
-								const credential = await signIn(flow, options, running, ctx, {
+								const credential = await signIn(flow, options, running, returns, ctx, {
 									prompt: ask,
 									answered: () => ask(null),
 									notice: (notice) => update({ ...state, notices: [...state.notices, notice] }),
@@ -195,7 +206,7 @@ export function serveCredentialSignIns(host: FacetHost<P4Principal>): void {
 								// Replaced or cancelled: nothing of it is shown any more (the next start or the cancel drops it).
 								if (why === "ended") return;
 								if (why === "failed") reportError(`auth: a sign-in of ${name} failed`, nameOf(error), ctx);
-								const message = why === "failed" ? failedMessage(error) : messages.message(why);
+								const message = why === "failed" ? failedMessage(error, flow) : messages.message(why);
 								update({ status: "ended", ...base, message, notices: state.notices });
 							} finally {
 								running.close();
@@ -249,7 +260,7 @@ export function serveCredentialSignIns(host: FacetHost<P4Principal>): void {
 					}),
 				hold: async ({ flow, credential, source }) => {
 					// A held credential's attempt id, made here.
-					const id = crypto.randomUUID() as AttemptId;
+					const id = uuidv7() as AttemptId;
 					// Server code hands a flow's credential: JSON.
 					keep(id, {
 						flow,
@@ -394,26 +405,39 @@ class Running {
 	}
 }
 
-/** What the person reads of a flow that failed with `error`: its own words, else that the sign-in failed. */
-function failedMessage(error: unknown): MessageData {
+/**
+ * What the person reads of a flow that failed with `error`, under a key of its own per policy so the form rewords only
+ * pi-ai's: a flow's own words (`failures: "own"`) as they are (`failedWith`; `failed` for none); pi-ai's (the default)
+ * only as far as `publicText` passes them (`failedPiAi`), never a body a provider's server answered (it may hold
+ * tokens), which the form says in the person's words (`pi-ai-texts.ts`).
+ */
+function failedMessage(error: unknown, flow: CredentialFlow): MessageData {
+	// A thrown value: a flow's `Error`, a request's, or anything a dependency throws.
 	const why = error instanceof Error ? error.message.trim() : "";
+	if (flow.failures !== "own") return messages.message("failedPiAi", publicText(why));
 	return why === "" ? messages.message("failed") : messages.message("failedWith", why);
 }
 
-/** Runs `flow` by `options` for `running`, its questions and steps told through `reports`: its credential. */
+/**
+ * Runs `flow` by `options` for `running`, its questions and steps told through `reports`, the browser's redirect caught
+ * through `returns` when the attempt knows the browser's origin: its credential.
+ */
 function signIn(
 	flow: CredentialFlow,
 	options: Parameters<CredentialFlow["run"]>[1],
 	running: Running,
+	returns: OAuthReturnHandler,
 	ctx: Ctx<P4Principal>,
 	reports: Reports,
 ): Promise<JsonValue> {
-	const interaction = {
+	const { browserOrigin } = options;
+	const interaction: CredentialInteraction = {
 		signal: running.signal,
 		prompt: (prompt: AuthPrompt) => running.ask(prompt, reports),
 		notify: (event: AuthEvent) => {
 			if (!running.signal.aborted) reports.notice(noticeOf(event));
 		},
+		catchRedirect: browserOrigin === undefined ? undefined : redirectCatcher(browserOrigin, returns, running.signal),
 	};
 	return flow.run(interaction, options, ctx);
 }
@@ -422,13 +446,16 @@ function signIn(
 function choices(flows: readonly CredentialFlow[]) {
 	return flows
 		.filter(({ methods }) => methods.length > 0)
-		.map(({ flow, methods }) => ({ flow, methods: methods.map(({ method, label }) => ({ method, label })) }));
+		.map(({ flow, methods }) => ({
+			flow,
+			methods: methods.map(({ method, label, browser }) => ({ method, label, ...(browser && { browser }) })),
+		}));
 }
 
 /** pi-ai's question as the contract carries it: an id, without its signal, absent fields left out. */
 function promptOf(input: AuthPrompt): Prompt {
 	// The question's id, made here.
-	const prompt = crypto.randomUUID() as PromptId;
+	const prompt = uuidv7() as PromptId;
 	if (input.type === "select") {
 		return {
 			prompt,
@@ -439,6 +466,7 @@ function promptOf(input: AuthPrompt): Prompt {
 				label,
 				...(description === undefined ? {} : { description }),
 			})),
+			...(input.default === undefined ? {} : { default: input.default }),
 		};
 	}
 	return {

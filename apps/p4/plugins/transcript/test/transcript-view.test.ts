@@ -568,6 +568,34 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				assert.equal(longOne!.showMore, true, "a long message folds under Show more");
 			});
 
+			it("a message's picture opens the viewer on it, stepping through all its pictures; Back closes it", async () => {
+				const viewer = await w.session("Viewer");
+				await w.writer(viewer, (probe) => probe.say({ from: w.reader, text: "five pictures", images: 5 }, context));
+				await w.show(viewer);
+				const cell = `[data-transcript-user] [data-transcript-images] button`;
+				await w.page.browser.wait(`document.querySelectorAll(${JSON.stringify(cell)}).length === 4`);
+				const index = (await w.page.browser.history()).index;
+				await w.page.browser.click(cell);
+				const shown = `document.querySelector("[data-transcript-viewer]")?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) === true`;
+				await w.page.browser.wait(shown);
+				const count = `document.querySelector("[data-transcript-viewer]").textContent`;
+				await w.page.browser.wait(`${count}.includes("1 of 5")`);
+				// The fifth, counted on the grid's last cell, is a step away like the rest.
+				for (const at of [2, 3, 4, 5]) {
+					for (const type of ["rawKeyDown", "keyUp"] as const)
+						await w.page.browser.call("Input.dispatchKeyEvent", {
+							type,
+							key: "ArrowRight",
+							code: "ArrowRight",
+							windowsVirtualKeyCode: 39,
+						});
+					await w.page.browser.wait(`${count}.includes("${at} of 5")`);
+				}
+				await w.page.browser.back();
+				await w.page.browser.wait(`!(${shown})`);
+				assert.equal((await w.page.browser.history()).index, index, "Back closed the viewer");
+			});
+
 			// Ramiz's c6fedb0e8 (p3): a message's quotes as `Message.Quote` references, its own words as they were
 			// written.
 			it("shows a message's quote as a short reference in plain text, its own words below it", async () => {
@@ -1033,6 +1061,42 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				assert.deepEqual(down, [], "the held room fills: frames moving the rows down (px)");
 				await w.writer(deploy, (probe) => probe.busy({ on: false }, context));
 				await w.page.browser.call("Page.removeScriptToEvaluateOnNewDocument", { identifier: id });
+			});
+
+			// Seen under load: the list pinned the end, the reader's wheel event came, then the pin's scroll and its end,
+			// then the wheel's scroll; the pin's end ended the reader's move, so the wheel's scroll stayed unread and the
+			// list went on following. Here in that order: the page made shorter (the list pins the end), a wheel event
+			// right after the pin, the wheel's scroll once the pin's scroll ended, then the page shorter again (followed,
+			// the list would pin the end once more).
+			it("a reader's wheel turn whose scroll comes after a pin's scroll ended leaves the end", async () => {
+				const late = await w.session("Late wheel");
+				await w.writer(late, (probe) => probe.seed({ from: w.reader, count: 60 }, context));
+				await w.show(late);
+				await w.shows("[data-composer]");
+				const at = await rested(w);
+				assert.equal(at.atEnd, true, "at the end");
+				await read(
+					w,
+					`(() => {
+						const page = document.querySelector("[data-probe-page]");
+						const s = document.querySelector("[data-transcript-scroller]");
+						const shorter = () => { page.style.height = (page.offsetHeight - 40) + "px"; };
+						// Observers run in the order they were made: this one after the list's, which pinned the end.
+						new ResizeObserver((_, observer) => {
+							observer.disconnect();
+							s.dispatchEvent(new WheelEvent("wheel", { deltaY: -300 }));
+							s.addEventListener("scrollend", () => {
+								s.addEventListener("scrollend", () => { shorter(); window.lateWheel = true; }, { once: true });
+								s.scrollTop -= 300;
+							}, { once: true });
+						}).observe(s);
+						shorter();
+					})()`,
+				);
+				await w.page.browser.wait(
+					`window.lateWheel === true && (${TO_END_SHOWN} || (() => { const s = document.querySelector("[data-transcript-scroller]"); return s.scrollHeight - s.clientHeight - s.scrollTop <= 4; })())`,
+				);
+				assert.equal(await read(w, TO_END_SHOWN), true, "the reader's late wheel turn left the end");
 			});
 
 			it("a step's thinking streaming after tool calls: the list is as tall as its rows, and no to-end button at the end", async () => {
@@ -1571,6 +1635,63 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				);
 				await w.page.browser.wait(result("parked: "));
 				await w.writer(cards, (probe) => probe.busy({ on: false }, context));
+			});
+
+			it("a card's Result keeps its call and renders not at a later run's start and end", async () => {
+				const same = await w.session("Same call");
+				await w.writer(same, async (probe) => {
+					await probe.call({ tool: "probe_tool", what: "the sky", result: "blue" }, context);
+					await probe.stream({ text: "Looked.", deltas: 1 }, context);
+				});
+				await w.show(same);
+				await w.shows("[data-probe-result]");
+				const results = "Object.values(window.probeResults)[0]";
+				const before = await read<number>(w, `${results}.renders`);
+				// A later run starts (a message queued for it shows) and ends (its answer shows after): a settled call's
+				// status is its result's, so its result draws nothing again.
+				await w.writer(same, async (probe) => {
+					await probe.busy({ on: true }, context);
+					await probe.queue({ from: w.reader, text: "and the sea?" }, context);
+				});
+				await w.page.browser.wait(
+					`[...document.querySelectorAll("[data-transcript-user]")].some((row) => row.textContent.includes("and the sea?"))`,
+				);
+				await w.writer(same, async (probe) => {
+					await probe.busy({ on: false }, context);
+					await probe.stream({ text: "Also blue.", deltas: 1 }, context);
+				});
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript]")?.textContent.includes("Also blue.") === true`,
+				);
+				assert.equal(await read<number>(w, `${results}.renders`), before, "the result drew nothing again");
+				assert.equal(
+					await read<number>(w, `${results}.calls.size`),
+					1,
+					"a card's Result keeps its call while the call is unchanged",
+				);
+			});
+
+			// Astra, round 1 (should): the activity line built a call for its icon and another for its words, so a card's
+			// `describe` got two objects for one unchanged step.
+			it("a card's describe gets one call object for an unchanged step of the activity line", async () => {
+				const described = await w.session("Described");
+				await w.writer(described, (probe) =>
+					probe.slot({ tool: "probe_tool", what: "the sky", status: "running", output: "first" }, context),
+				);
+				await w.show(described);
+				await w.page.browser.wait(
+					`document.querySelector("[data-transcript-activity] [data-current]")?.textContent.includes("the sky")`,
+				);
+				const calls = await read<{ readonly total: number; readonly distinct: number }>(
+					w,
+					`(() => {
+						const sky = (window.describeCalls ?? []).filter((call) => call.args.value.what === "the sky");
+						return { total: sky.length, distinct: new Set(sky).size };
+					})()`,
+				);
+				assert.ok(calls.total >= 2, "the icon and the words both read the call");
+				assert.equal(calls.distinct, 1, "describe gets one call object for the step");
+				await w.writer(described, (probe) => probe.busy({ on: false }, context));
 			});
 
 			it("a call's result shows outside its run's line: after the turn's answer, or in place right after the call", async () => {

@@ -11,6 +11,9 @@ const KEYED = "test/things/keyed-make.test.ts";
 /** The children, inert ancestors and paths to presence held through `Workspace` (ERNDL-1410). */
 const WORKSPACE_OBJECT = "test/things/workspace-object.test.ts";
 
+/** The page hooks' identity: each the same answer while nothing changed, the next one when something did. */
+const IDENTITY = "test/hook-identity.test.ts";
+
 /** The page hooks' browser tests (ERNDL-1271, moved there from ERNDL-1244): run with `P4_BROWSER_TESTS=1`. */
 const HOOKS = {
 	page: "test/things/thing-page.test.ts",
@@ -34,18 +37,18 @@ const USE_EVENTS = {
 	cleanup: "return () => abort.abort();",
 };
 
+/** The head of `/v1/web`'s re-export of Chord's React bindings, `useEvents` among them. */
+const CHORD_REACT_EXPORTS = "export {\n\ttype ExternalStore,\n\tHostProvider,\n\tuseEvents,\n";
+
 /**
  * `useEvents` as `/v1/web` would answer it were Chord's hook broken in one part (`broken`; the others as Chord's):
- * Chord's own source is linked into the copy, not copied, so the mutant is the base's re-export shadowed by an explicit
- * export, which wins over `export *`.
+ * Chord's own source is linked into the copy, not copied, so the mutant is the base's re-export of `useEvents` taken out
+ * of its list of Chord's bindings and the base's own export of the broken hook put in its place.
  */
 function brokenUseEvents(broken: Partial<typeof USE_EVENTS>): string {
 	const { deliver, deps, guard, cleanup } = { ...USE_EVENTS, ...broken };
-	return `export * from "@earendil-works/chord/react";
-import { useLayoutEffect as useMutantLayoutEffect, useRef as useMutantRef, useState as useMutantState } from "react";
+	return `import { useLayoutEffect as useMutantLayoutEffect, useRef as useMutantRef, useState as useMutantState } from "react";
 import { withAbortSignal as mutantSignal } from "@earendil-works/chord/context";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { sourceKey, managedByKey } from "../../src/things/contract.ts";
 export function useEvents(member: any, listener: any): void {
 	const latest = useMutantRef(listener);
 	useMutantLayoutEffect(() => {
@@ -58,7 +61,11 @@ export function useEvents(member: any, listener: any): void {
 		member.on((event: unknown) => { ${deliver} }, mutantSignal(abort.signal, BACKGROUND_CONTEXT)).catch(() => {});
 		${cleanup}
 	}, [${deps}]);
-}`;
+}
+export {
+	type ExternalStore,
+	HostProvider,
+`;
 }
 
 /** Roles in the World (ERNDL-1503 step 2): making's refusals, the management listing, a view's archive, Private sessions. */
@@ -206,24 +213,24 @@ const APPS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1409 home: the picked app is written into the address in place (in a browser)",
 		file: "src/things/page-view.ts",
-		find: '\t\t\tif (choice?.app !== app.app.app)\n\t\t\t\treturn { kind: "replace", path: homePath(route.piece, { kind: "app", app: app.app.app }) };\n',
-		replace: "\t\t\tif (choice === undefined) return WAIT;\n",
+		find: '\t\t\tif (route.app?.app !== app.app.id)\n\t\t\t\treturn { kind: "replace", path: homePath(route.piece, { kind: "app", app: app.app.id }) };\n',
+		replace: "\t\t\tif (route.app === undefined) return WAIT;\n",
 		tests: ["plugins/things/test/page-view.test.ts"],
 		fails: "/?app=p4-test-app.global",
 	},
 	{
 		rule: "ERNDL-1409 home: the piece is kept when the app is written in (in a browser)",
 		file: "src/things/page-view.ts",
-		find: 'path: homePath(route.piece, { kind: "app", app: app.app.app })',
-		replace: 'path: homePath([], { kind: "app", app: app.app.app })',
+		find: 'path: homePath(route.piece, { kind: "app", app: app.app.id })',
+		replace: 'path: homePath([], { kind: "app", app: app.app.id })',
 		tests: ["plugins/things/test/page-view.test.ts"],
 		fails: "/-/x?app=p4-test-app.global",
 	},
 	{
 		rule: "ERNDL-1409 the page host: a target's picked app is written in, the piece kept (in a browser)",
 		file: "src/things/page-view.ts",
-		find: 'targetPath(route.path, target, { kind: "app", app: app.app.app }, piece)',
-		replace: 'targetPath(route.path, target, { kind: "app", app: app.app.app })',
+		find: 'targetPath(route.path, target, { kind: "app", app: app.app.id }, piece)',
+		replace: 'targetPath(route.path, target, { kind: "app", app: app.app.id })',
 		tests: ["plugins/things/test/page-view.test.ts"],
 		fails: "/-/t2?app=p4-test-app.app",
 	},
@@ -246,146 +253,107 @@ const APPS: readonly Mutation[] = [
 		fails: "[data-pane-body][data-pane=",
 	},
 	{
-		rule: "ERNDL-1409 the view host opens a target on the shown path at once (in a browser)",
+		rule: "ERNDL-1409 the page's moves open a target on the shown path at once (in a browser)",
 		file: "src/things/view-host.ts",
-		find: "if (at !== -1) {",
-		replace: "if (at === -2) {",
+		find: "if (end === -1 || apps === undefined || named.some((app) => app !== undefined && !apps.byId.has(app))) {",
+		replace: "if (end === end) {",
 		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "location.pathname + location.search ===",
+		fails: "Expected values to be strictly deep-equal",
 	},
 	{
-		rule: "ERNDL-1409 the view host keeps the app inside an app (in a browser)",
-		file: "src/things/view-host.ts",
-		find: 'return face.kind === "view" && to.app !== drawing.app.app ? face : to;',
-		replace: "return face;",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "location.pathname + location.search ===",
+		rule: "a link with no destination is made in the drawing app",
+		file: "src/things/destination.ts",
+		find: "if (to === undefined) return at(NONE, NO_PIECE, drawing);",
+		replace: "if (to === undefined) return at(NONE, NO_PIECE);",
+		tests: ["test/things/destination.test.ts"],
+		fails: "?from=acme.herd.app",
 	},
 	{
-		rule: "ERNDL-1550 the view host moves to the app the target's path picks (in a browser)",
-		file: "src/things/view-host.ts",
-		find: 'const to = target.kind === "workspace" ? appOfMove(drawing.choice, path, drawing.apps) : drawing.choice;',
-		replace: "const to = drawing.choice;",
-		tests: ["plugins/things/test/view-host.test.ts"],
+		rule: "an arrival from an app goes to the place's own registered app",
+		file: "src/things/app-order.ts",
+		find: 'return resolved(appOfLink({ kind: "app", app: fromApp.id }, target, rows.at(-1)!.opensWith, apps), piece);',
+		replace: 'return resolved({ kind: "app", app: fromApp.id }, piece);',
+		tests: ["test/things/app-order.test.ts"],
+		fails: "acme.board.app",
 	},
 	{
-		rule: "ERNDL-1550 the view host names a view asked where the move leaves the app (in a browser)",
-		file: "src/things/view-host.ts",
-		find: 'return face.kind === "view" && to.app !== drawing.app.app ? face : to;',
-		replace: "return to;",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "p4-test-app.wide",
+		rule: "a view asked is named outright, whatever draws",
+		file: "src/things/destination.ts",
+		find: 'return at({ kind: "view", view: to.view }, to.piece ?? NO_PIECE);',
+		replace: "return at(NONE, NO_PIECE, drawing);",
+		tests: ["test/things/destination.test.ts"],
+		fails: "view=pi.notes.notes",
 	},
 	{
 		rule: "ERNDL-1550 an app that can't show a place: Open with its default replaces the address (in a browser)",
 		file: "plugins/things/app-cannot-show.tsx",
-		find: "\tredirect,\n",
-		replace: "\tnavigate as redirect,\n",
+		find: "if (fallback !== LOADING) links.replace(target, fallback);",
+		replace: "if (fallback !== LOADING) links.open(target, fallback);",
 		tests: ["plugins/things/test/app-cannot-show.test.ts"],
 		fails: "replaceState",
 	},
 	{
 		rule: "ERNDL-1550 an app that can't show a place names the place",
 		file: "plugins/things/app-cannot-show.tsx",
-		find: "const place = rows.end ?? rows.rows.at(-1)!.name;",
-		replace: "const place = rows.rows.at(-1)!.name;",
+		find: "const place = rows.end ?? names.place(last.kind, last.name);",
+		replace: "const place = names.place(last.kind, last.name);",
 		tests: ["plugins/things/test/app-cannot-show.test.ts"],
 		fails: "App can't show Plans.",
 	},
 	{
-		rule: "ERNDL-1409 the view host shows a denied target Not available in place (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "if (path === undefined) this.#refuse(shown.screen);",
-		replace: "if (path === undefined) {}",
-		tests: ["plugins/things/test/view-host.test.ts"],
+		rule: "a denied arrival shows Not available at its own address (in a browser)",
+		file: "src/things/page-view.ts",
+		find: 'return rows.kind === "denied" ? shown(DENIED) : WAIT;',
+		replace: "return WAIT;",
+		tests: ["test/app-links.test.ts"],
 		fails: "[data-things-not-available]",
-	},
-	{
-		rule: "ERNDL-1409 the view host moves no history for a denied target (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "if (path === undefined) this.#refuse(shown.screen);",
-		// The rejected alternative: a push to an address made up to fail.
-		replace: "if (path === undefined) navigate(targetPath([target.workspace], target));",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "Expected values to be strictly equal",
-	},
-	{
-		rule: "ERNDL-1409 the view host drops a pending call for a newer one (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "\t\tthis.#cancel();\n\t\tconst shown = this.#shown;",
-		replace: "\t\tconst shown = this.#shown;",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "the dropped call's Locate was never released unanswered",
-	},
-	{
-		rule: "ERNDL-1409 the view host drops a pending open at a move to another screen (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "if (shown.screen !== this.#shown.screen) this.#cancel();",
-		replace: "",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "Expected values to be strictly equal",
-	},
-	{
-		rule: "ERNDL-1409 a refusal ends at the next move to another screen (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "if (this.#refused !== undefined && this.#refused !== shown.screen) this.#refuse(undefined);",
-		replace: "",
-		tests: ["plugins/things/test/view-host.test.ts"],
-		fails: "dataset.focus ===",
 	},
 	{
 		rule: "ERNDL-1409 the page's view host is bound to every page's screen, the chrome's own too (in a browser)",
 		file: "src/things/view-host.ts",
-		find: "useLayoutEffect(() => host.show(shownOf(page, screen)), [host, page, screen]);",
+		find: "useLayoutEffect(() => host.show(shownOf(page, apps)), [host, page, apps]);",
 		replace:
-			'useLayoutEffect(() => { if (page.kind === "app" || page.kind === "target") host.show(shownOf(page, screen)); }, [host, page, screen]);',
+			'useLayoutEffect(() => { if (page.kind === "app" || page.kind === "target") host.show(shownOf(page, apps)); }, [host, page, apps]);',
 		tests: ["plugins/chrome/test/frame.test.ts"],
-	},
-	{
-		rule: "ERNDL-1409 a refusal shows as Not available in place of any page (in a browser)",
-		file: "src/things/page-view.ts",
-		find: "return refused ? REFUSED : shownOf(decided);",
-		replace: "return shownOf(decided);",
-		tests: ["plugins/chrome/test/frame.test.ts", "plugins/things/test/view-host.test.ts"],
-		fails: "[data-things-not-available]",
 	},
 	{
 		rule: "ERNDL-1409 a reader of the page neither binds nor unbinds the page's view host (in a browser)",
 		file: "src/things/page-view.ts",
-		find: "\tconst refused = usePageRefused();\n",
-		// What round 2 did: every `usePageView` caller bound the host, and one unmounting left it bound to nothing.
-		replace: "\tuseBindPageHost(shownOf(decided));\n\tconst refused = usePageRefused();\n",
-		tests: ["plugins/chrome/test/frame.test.ts"],
-		fails: "[data-things-not-available]",
-	},
-	{
-		rule: "ERNDL-1409 useOpenWorkspace names no choice (in a browser)",
-		file: "src/things/view-host.ts",
-		find: 'this.#open({ kind: "workspace", workspace }, LEAVE);',
-		replace: 'this.#open({ kind: "workspace", workspace }, { kind: "face", face: SETTINGS });',
-		tests: ["plugins/things/test/view-host.test.ts"],
+		find: "\treturn shownOf(decided);\n}",
+		// What round 2 did: every `usePageView` caller bound the host, so the page loading next unbound the page still drawn.
+		replace: "\tuseBindPageHost(shownOf(decided));\n\treturn shownOf(decided);\n}",
+		tests: ["test/drawn-page.test.ts"],
 		fails: "location.pathname + location.search ===",
 	},
 	{
-		rule: "ERNDL-1409 openTarget opens a person asked in its Settings face naming no choice (in a browser)",
-		file: "src/things/view-host.ts",
-		find: '\t\tif (target.kind !== "workspace" && target.kind !== "thing") return targetPath(ids, target, NONE);\n',
-		replace: "",
+		rule: "a link to the target's defaults names no app",
+		file: "src/things/destination.ts",
+		find: 'case "default":\n\t\t\treturn at(NONE, NO_PIECE);',
+		replace: 'case "default":\n\t\t\treturn at(NONE, NO_PIECE, drawing);',
+		tests: ["test/things/destination.test.ts"],
+		fails: "'/at/w/s1'",
+	},
+	{
+		rule: "a person's or a group's Settings asked names no face",
+		file: "src/things/destination.ts",
+		find: "? at(SETTINGS, NO_PIECE, drawing)\n\t\t\t\t: at(NONE, NO_PIECE);",
+		replace: "? at(SETTINGS, NO_PIECE, drawing)\n\t\t\t\t: at(SETTINGS, NO_PIECE, drawing);",
+		tests: ["test/things/destination.test.ts"],
+		fails: "/at/w/s1/p/leo",
+	},
+	{
+		rule: "a move goes to the app a workspace's own Opens with names (in a browser)",
+		file: "src/things/app-order.ts",
+		find: 'return app === undefined ? from : { kind: "app", app: app.id };',
+		replace: "return from;",
 		tests: ["plugins/things/test/view-host.test.ts"],
 	},
 	{
-		rule: "ERNDL-1550 a move goes to the app its target's path picks (in a browser)",
+		rule: "a move keeps the app where the workspace has no Opens with of its own (in a browser)",
 		file: "src/things/app-order.ts",
-		find: 'return { kind: "app", app: pathApp(path, apps)?.app.app ?? from.app };',
-		replace: 'return { kind: "app", app: from.app };',
-		tests: ["plugins/things/test/view-host.test.ts"],
-	},
-	{
-		rule: "ERNDL-1550 a move keeps the app where nothing on the path picks one (in a browser)",
-		file: "src/things/app-order.ts",
-		find: 'return { kind: "app", app: pathApp(path, apps)?.app.app ?? from.app };',
+		find: 'return app === undefined ? from : { kind: "app", app: app.id };',
 		replace:
-			'return { kind: "app", app: pathApp(path, apps)?.app.app ?? [...apps.byId.values()].at(-1)!.value.app };',
+			'return app === undefined ? { kind: "app", app: [...apps.byId.values()].at(-1)!.value.id } : { kind: "app", app: app.id };',
 		tests: ["plugins/things/test/view-host.test.ts"],
 	},
 	{
@@ -416,9 +384,10 @@ const APPS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1504 opening a thing from a place's Settings is one history step (in a browser)",
 		file: "src/things/view-host.ts",
-		find: "if (at !== -1) {\n\t\t\tnavigate(addressOf(",
+		find: "\t\tconst route = arrivalOf(at, path.slice(0, end + 1), apps);\n\t\tstep(",
 		// Astra, ERNDL-1504 round 1: an extra entry before the step passed the bare-entry and one-Back checks.
-		replace: "if (at !== -1) {\n\t\t\tnavigate(location.pathname + location.search);\n\t\t\tnavigate(addressOf(",
+		replace:
+			"\t\tconst route = arrivalOf(at, path.slice(0, end + 1), apps);\n\t\tnavigate(location.pathname + location.search);\n\t\tstep(",
 		tests: ["plugins/things/test/page-view.test.ts"],
 		fails: "one step to the Settings face, the entries before it kept",
 	},
@@ -462,9 +431,9 @@ const APPS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1409 apps are kept by id, a second of one id reported",
 		file: "src/things/apps.ts",
-		find: "const byId = collectedByKey(table, (entry) => entry.app, report);",
+		find: "const byId = collectedByKey(table, (entry) => entry.id, report);",
 		replace:
-			"const byId = new Map(table.flatMap(({ value, plugin }) => value.map((entry) => [entry.app, { value: entry, plugin }] as const)));",
+			"const byId = new Map(table.flatMap(({ value, plugin }) => value.map((entry) => [entry.id, { value: entry, plugin }] as const)));",
 		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
@@ -549,6 +518,15 @@ const APPS: readonly Mutation[] = [
 		replace: "workspace === under",
 		tests: ["test/things/locate.test.ts"],
 	},
+	{
+		rule: "a whole list answers one object per value it tells (ERNDL-1732, in a browser)",
+		file: "src/things/lists-page.ts",
+		find: "\t\t\treturn wholeOf(\n",
+		replace:
+			'\t\t\treturn ((list: { readonly rows: readonly unknown[] }) => ({ kind: "ready", rows: list.rows }))(\n',
+		tests: [IDENTITY],
+		fails: "the hooks keep their identity while nothing changed",
+	},
 ];
 
 /** The moved-in page hooks' rules, each undone (ERNDL-1271). */
@@ -556,44 +534,44 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: a kind's view draws nothing while its thing loads",
 		file: "src/things/thing-page.ts",
-		find: 'case "loading":\n\t\t\treturn null;\n\t\tcase "denied":\n\t\tcase "refused":',
-		replace:
-			'case "loading":\n\t\t\treturn createElement("p", { role: "status" });\n\t\tcase "denied":\n\t\tcase "refused":',
+		find: 'case "loading":\n\t\t\treturn null;\n\t\tcase "unavailable":',
+		replace: 'case "loading":\n\t\t\treturn createElement("p", { role: "status" });\n\t\tcase "unavailable":',
 		tests: [HOOKS.page],
 		fails: "nothing drawn while the thing loads",
 	},
 	{
-		rule: "ERNDL-1271 moved-in: a kind's view says the denial's message when denied",
+		rule: "ERNDL-1271 moved-in: a kind's view shows Not available when its thing is unavailable",
 		file: "src/things/thing-page.ts",
-		find: 'return createElement("p", { role: "status" }, errorText(held.error));',
-		replace: 'return createElement("p", { role: "status" });',
+		find: 'case "unavailable":\n\t\t\treturn createElement(NotAvailable);',
+		replace: 'case "unavailable":\n\t\t\treturn null;',
 		tests: [HOOKS.page],
-		fails: "denied: notGiven's text drawn",
+		fails: "[data-host] [data-things-not-available]",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: a kind's view gets the live reference when ready",
 		file: "src/things/thing-page.ts",
-		find: "return draw(held.ref);",
+		find: "return draw(hold.held);",
 		replace: "return draw(undefined as never);",
 		tests: [HOOKS.page],
-		fails: '[data-bell][data-rings=\\"0\\"]',
+		// The case's own failure: its wait for the bell is never named (the world's close hangs on the gated frames
+		// before the browser driver's hook can say what the case stopped in).
+		fails: "✖ draws nothing while the thing loads, then the kind's view with the live reference",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: a hold stays ready while it loads again after it was live",
-		file: "src/things/thing-page.ts",
-		find: 'if (live !== undefined) return { kind: "ready", ref, state };',
-		replace: "",
+		file: "src/api/v1/web/held.ts",
+		find: 'const reconnecting = state.kind === "loading" && this.#store.wasLive(ref);',
+		replace: "const reconnecting = false;",
 		tests: [HOOKS.page],
 		fails: "the view stayed up while it loaded again",
 	},
 	{
-		rule: "ERNDL-1271 moved-in: useThing and useWorkspace answer a denial as denied",
-		file: "src/things/thing-page.ts",
-		find: 'return { kind: "denied", error: state.cause.error };',
-		replace: "return LOADING;",
+		rule: "ERNDL-1271 moved-in: useThing and useWorkspace answer a denial as unavailable",
+		file: "src/api/v1/web/held.ts",
+		find: 'case "denied":\n\t\t\t\t\treturn unavailableOf(state.cause.error, errorText);',
+		replace: 'case "denied":\n\t\t\t\t\treturn LOADING;',
 		tests: [HOOKS.page],
-		// The first case to wait on a denial: its message never drawn.
-		fails: 'p[role=\\"status\\"]',
+		fails: '[data-thing=\\"unavailable\\"]',
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useNames names a kind by its page entry's title",
@@ -614,23 +592,23 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: useAgentName says an agent while loading, denied or ended",
 		file: "src/things/names.ts",
-		find: 'return useWatch(live?.info)?.name ?? t("anAgent");',
-		replace: "return useWatch(live?.info)?.name ?? session;",
+		find: 'return hold.kind === "ready" ? hold.held.data.info.name : t("anAgent");',
+		replace: 'return hold.kind === "ready" ? hold.held.data.info.name : session;',
 		tests: [HOOKS.names],
 		fails: 'textContent === "an agent"',
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAgentName keeps the name while the session loads again",
 		file: "src/things/names.ts",
-		find: "const live = useLive(useHeld(Workspace, { workspace: session }));",
+		find: 'return hold.kind === "ready" ? hold.held.data.info.name : t("anAgent");',
 		replace:
-			'const held = useHeld(Workspace, { workspace: session });\n\tconst live = useWatch(held?.state)?.kind === "live" ? held : undefined;',
+			'return hold.kind === "ready" && hold.connection === "current" ? hold.held.data.info.name : t("anAgent");',
 		tests: [HOOKS.names],
 		fails: "the name stayed while the session loaded again",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the session's hold is released with the last component naming it",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "entry.users -= 1;",
 		replace: "entry.users -= 0;",
 		tests: [HOOKS.names],
@@ -638,7 +616,7 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the page's linger is 30 s",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "export const HELD_LINGER_MS = 30_000;",
 		replace: "export const HELD_LINGER_MS = 29_000;",
 		tests: [HOOKS.names],
@@ -646,7 +624,7 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the linger starts when the last user leaves",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "if (entry.users > 0) return;",
 		replace: "if (entry.timer !== undefined) return;",
 		tests: [HOOKS.names],
@@ -654,41 +632,44 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction is pending while its call runs",
-		file: "src/things/contract.web.ts",
-		find: "setRunning((count) => count + 1);",
-		replace: "",
+		file: "src/api/v1/web/action.ts",
+		find: "? { ...before, running: before.running + 1, error: undefined }\n\t\t\t\t\t: { owner, group, running: 1, error: undefined },",
+		replace:
+			"? { ...before, running: before.running, error: undefined }\n\t\t\t\t\t: { owner, group, running: 0, error: undefined },",
 		tests: [HOOKS.action],
-		fails: 'data-pending=\\"true\\"',
+		// The case's own failure, as above: its wait for `pending` is never named.
+		fails: "✖ is pending while a call runs",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction's error is the refusal's message as text",
-		file: "src/things/contract.web.ts",
-		find: ".catch((failure: unknown) => setError(errorText(failure)))",
-		replace: '.catch(() => setError("failed"))',
+		file: "src/api/v1/web/action.ts",
+		find: "const error = errorText(failure);",
+		replace: 'const error = "failed";',
 		tests: [HOOKS.action],
 		fails: 'data-error=\\"Too loud to ring\\"',
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction stays pending until the last of two calls ends (in a browser)",
-		file: "src/things/contract.web.ts",
-		find: ".finally(() => setRunning((count) => count - 1));",
-		replace: ".finally(() => setRunning(0));",
+		file: "src/api/v1/web/action.ts",
+		find: "? { ...before, running: before.running - 1, error: error ?? before.error }",
+		replace: "? { ...before, running: 0, error: error ?? before.error }",
 		tests: [HOOKS.action],
 		fails: "Ring is still out",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction's next call clears the last error",
-		file: "src/things/contract.web.ts",
-		find: "setError(undefined);",
-		replace: "",
+		file: "src/api/v1/web/action.ts",
+		find: "? { ...before, running: before.running + 1, error: undefined }",
+		replace: "? { ...before, running: before.running + 1 }",
 		tests: [HOOKS.action],
-		fails: 'data-pending=\\"true\\"][data-error=\\"\\"]',
+		// The case's own failure: its wait is never named (see the rule on `pending` above).
+		fails: "✖ is pending while a call runs",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction answers one run per language (a row's callbacks stay)",
-		file: "src/things/contract.web.ts",
-		find: "\t\t[errorText],",
-		replace: "\t\t[errorText, running],",
+		file: "src/api/v1/web/action.ts",
+		find: "\t\t[owner, errorText],",
+		replace: "\t\t[owner, errorText, calls],",
 		tests: [HOOKS.rows],
 		fails: "only the new row renders",
 	},
@@ -719,7 +700,7 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: useEvents calls the latest listener",
 		file: "src/api/v1/web.ts",
-		find: 'export * from "@earendil-works/chord/react";',
+		find: CHORD_REACT_EXPORTS,
 		replace: brokenUseEvents({ deliver: "listener(event);" }),
 		tests: [HOOKS.events],
 		fails: "the latest listener heard it",
@@ -727,7 +708,7 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: useEvents subscribes once per member, not per listener",
 		file: "src/api/v1/web.ts",
-		find: 'export * from "@earendil-works/chord/react";',
+		find: CHORD_REACT_EXPORTS,
 		replace: brokenUseEvents({ deps: "member, listener" }),
 		tests: [HOOKS.events],
 		fails: "one subscription each, across renders",
@@ -735,7 +716,7 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: an event re-renders nothing by itself",
 		file: "src/api/v1/web.ts",
-		find: 'export * from "@earendil-works/chord/react";',
+		find: CHORD_REACT_EXPORTS,
 		replace: brokenUseEvents({ deliver: "latest.current(event); rendered((n: number) => n + 1);" }),
 		tests: [HOOKS.events],
 		fails: "the event rendered nothing",
@@ -743,15 +724,17 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: useEvents does nothing for an undefined member",
 		file: "src/api/v1/web.ts",
-		find: 'export * from "@earendil-works/chord/react";',
+		find: CHORD_REACT_EXPORTS,
 		replace: brokenUseEvents({ guard: "" }),
 		tests: [HOOKS.events],
-		fails: "reading 'on'",
+		// The probe holding no member breaks (`member.on` of none); the case's own failure, its wait never named (see the
+		// rule on `useAction`'s `pending`).
+		fails: "✖ does nothing for an undefined member",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: unmounting stops useEvents",
 		file: "src/api/v1/web.ts",
-		find: 'export * from "@earendil-works/chord/react";',
+		find: CHORD_REACT_EXPORTS,
 		replace: brokenUseEvents({ cleanup: "" }),
 		tests: [HOOKS.events],
 		fails: "the unmounted listener heard nothing",
@@ -954,8 +937,8 @@ const PEOPLE_PAGES: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1273 r1 (M1): a person here through a group is located",
 		file: "src/things/located.ts",
-		find: 'const member = source.person === "" ? undefined',
-		replace: 'const member = source.person !== "" || source.person === "" ? undefined',
+		find: "const member = memberThrough(r, here, source.person);",
+		replace: "const member = undefined;",
 		tests: ["test/things/locate.test.ts"],
 	},
 ];
@@ -1099,13 +1082,6 @@ const RESHAPED: Mutation[] = [
 		tests: ["test/things/list-objects.test.ts"],
 	},
 	{
-		rule: "an inert target shows no view (Not available) (in a browser)",
-		file: "src/things/use-view-order.ts",
-		find: 'if (hold.kind === "denied" || info?.present === false) return DENIED;',
-		replace: 'if (hold.kind === "denied") return DENIED;',
-		tests: ["plugins/things/test/page-view.test.ts"],
-	},
-	{
 		rule: "a people picker is not asked by its own workspace's access rows (a thing's switch there)",
 		file: "src/things/world.ts",
 		find: 'for (const list of this.#listsAt.get(at) ?? []) if (this.#pickers.get(list) !== "people") asked.add(list);',
@@ -1151,10 +1127,10 @@ const GUESTS_ROWS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1502: the invite route answers a refusal's reason",
 		file: "plugins/sign-in/invite.ts",
-		find: 'if (made.kind === "refused") return refused(made.reason);',
-		replace: 'if (made.kind === "refused") return refused("invalid");',
+		find: 'if (made.kind === "refused") return linkRefused(undefined, made.reason);',
+		replace: 'if (made.kind === "refused") return linkRefused(undefined, "invalid");',
 		tests: ["plugins/sign-in/test/invite.test.ts"],
-		fails: "Guests out",
+		fails: "the inviter",
 	},
 	{
 		rule: "ERNDL-1502: the link page words a refusal by its reason",
@@ -1411,38 +1387,148 @@ const MAKING_4A: readonly Mutation[] = [
 		tests: ["test/things/app-order.test.ts"],
 	},
 	{
-		rule: "ERNDL-1550 appOfMove: an app a place opens with hands over to the app the path picks",
+		rule: "appOfLink: a workspace that opens with a registered app opens in it",
 		file: "src/things/app-order.ts",
-		find: 'return { kind: "app", app: pathApp(path, apps)?.app.app ?? from.app };',
-		replace: 'return { kind: "app", app: from.app };',
+		find: 'return app === undefined ? from : { kind: "app", app: app.id };',
+		replace: "return from;",
 		tests: ["test/things/app-order.test.ts"],
 	},
 	{
-		rule: "a thing opened inside an app stays in it (in a browser)",
-		file: "src/things/view-host.ts",
-		find: 'const to = target.kind === "workspace" ? appOfMove(drawing.choice, path, drawing.apps) : drawing.choice;',
-		replace: "const to = appOfMove(drawing.choice, path, drawing.apps);",
-		tests: ["plugins/coding/test/back-stack.test.ts"],
+		rule: "a link carrying a piece pins the drawing app",
+		file: "src/things/destination.ts",
+		find: 'return drawing === undefined ? at(NONE, NO_PIECE) : at({ kind: "app", app: drawing }, to.piece);',
+		replace: "return at(NONE, to.piece, drawing);",
+		tests: ["test/things/destination.test.ts"],
+		fails: "?app=acme.herd.app",
 	},
 	{
-		rule: "a Settings face opened inside an app that shows them stays in it (in a browser)",
-		file: "src/things/view-host.ts",
-		find: "if (app?.app.settings === undefined) return targetPath(ids, target, SETTINGS);",
-		replace: "return targetPath(ids, target, SETTINGS);",
-		tests: ["plugins/things/test/view-host.test.ts"],
-	},
-	{
-		rule: "a /settings address whose path's app shows Settings faces is replaced by its piece (in a browser)",
+		rule: "an arrival is replaced once by the full address it resolved (in a browser)",
 		file: "src/things/page-view.ts",
-		find: 'if (app.kind === "app" && app.app.settings !== undefined) {',
-		replace: 'if (app.kind === "app" && app.app.settings === null) {',
-		tests: ["plugins/things/test/view-host.test.ts"],
+		find: 'return { kind: "replace", path: targetPath(route.path, route.target, route.face, route.piece) };',
+		replace: "return decided;",
+		tests: ["test/app-links.test.ts"],
+		fails: "location.pathname + location.search ===",
+	},
+	{
+		rule: "what still draws re-resolves a kept app page from the live registry",
+		file: "src/things/page-view.ts",
+		find: "return { ...last, app, apps };",
+		replace: "return last;",
+		tests: ["test/things/page-view.test.ts"],
+	},
+	{
+		rule: "what still draws keeps the live registry for a kept app page whose registration stays",
+		file: "src/things/page-view.ts",
+		find: "if (app === last.app) return apps === last.apps ? last : { ...last, apps };",
+		replace: "if (app === last.app) return last;",
+		tests: ["test/things/page-view.test.ts"],
+	},
+	{
+		rule: "what still draws drops a kept app page whose app is no longer registered",
+		file: "src/things/page-view.ts",
+		find: "if (app === undefined) return page;",
+		replace: "if (app === undefined) return last;",
+		tests: ["test/things/page-view.test.ts"],
+	},
+	{
+		rule: "what still draws is the very page drawn last where nothing changed",
+		file: "src/things/page-view.ts",
+		find: "if (app === last.app) return apps === last.apps ? last : { ...last, apps };",
+		replace: "if (app === last.app) return { ...last, apps };",
+		tests: ["test/things/page-view.test.ts"],
+	},
+	{
+		rule: "a hosted route asks a malformed piece's correction again once its page turns current",
+		file: "src/things/hosted-route.ts",
+		find: "if (last?.piece === malformed && (last.current || !current)) return;",
+		replace: "if (last?.piece === malformed) return;",
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "the start, in place, once current",
+	},
+	{
+		rule: "a hosted route asks a malformed piece's correction once, also when it turns malformed as its page turns current",
+		file: "src/things/hosted-route.ts",
+		find: 'asked.current = { piece: malformed, current };\n\t\tlatest.current(malformed, "replace");',
+		replace:
+			'asked.current = { piece: malformed, current };\n\t\tlatest.current(malformed, "replace");\n\t\tif (last?.piece !== malformed && current) latest.current(malformed, "replace");',
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "one correction in the commit",
+	},
+	{
+		rule: "a correction asked while the page is only still drawn is asked again once it turns current",
+		file: "src/things/hosted-route.ts",
+		find: "asked.current = { piece: malformed, current };",
+		replace: "asked.current = { piece: malformed, current: true };",
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "the start, in place, once current",
+	},
+	{
+		rule: "the page host renders an app again only for its props",
+		file: "plugins/things/page-view.tsx",
+		find: "[View, choice, focus, path, root, route],",
+		replace: "[View, choice, focus, path, root, route, Math.random()],",
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "the frame's renders draw the app not",
+	},
+	{
+		rule: "an app's choice is one object while it names the same app",
+		file: "src/things/page-view.ts",
+		find: "const choice = choiceOf(app.app);",
+		replace: 'const choice = { kind: "app", app: app.app.app } as const;',
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "the same choice object for the same app",
+	},
+	{
+		rule: "a page only still drawn never corrects the next address's entry, at any level of its piece",
+		file: "src/things/page-view.ts",
+		find: "else if (current) redirect(path);",
+		replace: "else redirect(path);",
+		tests: ["plugins/things/test/page-view.test.tsx"],
+		fails: "no replace of the next address's entry",
+	},
+	{
+		rule: "a denied arrival binds no app (in a browser)",
+		file: "src/things/page-view.ts",
+		find: '(page.kind === "denied" && last.kind === "app" && drawsAt(last, route));',
+		replace: '(page.kind === "denied" && last.kind === "app");',
+		tests: ["test/drawn-page.test.ts"],
+		fails: "no app bound while Not available shows",
+	},
+	{
+		rule: "the app drawing the page is the app's own in the render it draws (in a browser)",
+		file: "src/things/view-host.ts",
+		find: "return drawn ?? bound;",
+		replace: "return bound;",
+		tests: ["test/app-links.test.ts"],
+	},
+	{
+		rule: "a thing opened inside an app stays in it (in a browser)",
+		file: "src/things/app-order.ts",
+		find: 'if (target.kind !== "workspace") return from;',
+		replace: "",
+		tests: ["test/things/app-order.test.ts", "plugins/coding/test/back-stack.test.ts"],
+	},
+	{
+		rule: "a Settings arrival from an app goes to its declared Settings piece",
+		file: "src/things/app-order.ts",
+		find: '\t\t\t\t: resolved({ kind: "app", app: fromApp.id }, fromApp.settingsPiece);',
+		replace: "\t\t\t\t: resolved(face, NO_PIECE);",
+		tests: ["test/things/app-order.test.ts"],
+		fails: "acme.herd.app",
+	},
+	{
+		rule: "a /settings address is the generic face, whatever the path's app (in a browser)",
+		file: "src/things/page-view.ts",
+		find: "\t\t\t\t\t\t? NONE\n\t\t\t\t\t\t: pickApp(route.face, pathRows, apps)",
+		replace: "\t\t\t\t\t\t? pickApp(NONE, pathRows, apps)\n\t\t\t\t\t\t: pickApp(route.face, pathRows, apps)",
+		tests: ["test/app-links.test.ts"],
+		fails: "data-things-settings",
 	},
 	{
 		rule: "a target gone while shown goes up to the nearest place left (in a browser)",
 		file: "src/things/page-view.ts",
-		find: "return up ?? decide(route, rows, real, follows, apps, app, pick);",
-		replace: "return decide(route, rows, real, follows, apps, app, pick);",
+		find: "const decided = up ?? decide(route, rows, real, follows, apps, app, pick);",
+		replace: "const decided = decide(route, rows, real, follows, apps, app, pick);",
 		tests: ["plugins/coding/test/back-stack.test.ts"],
 	},
 	{
@@ -1462,7 +1548,7 @@ const MAKING_4A: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1550 Opens with offers only the listed apps (in a browser)",
 		file: "plugins/things/opens-with-choice.tsx",
-		find: '.filter(({ value: app }) => app.listed || (opensWith?.kind === "app" && opensWith.app === app.app))',
+		find: '.filter(({ value: app }) => app.listed || (opensWith?.kind === "app" && opensWith.app === app.id))',
 		replace: ".filter(() => true)",
 		tests: ["plugins/things/test/settings-opens-with.test.ts"],
 		fails: "p4-test-app.unlisted is not listed",
@@ -1520,14 +1606,14 @@ const MAKING_4A: readonly Mutation[] = [
 	{
 		rule: "a make form keeps what it first read of the thing it overrides once it can't read it any more",
 		file: "src/things/overridden-start.ts",
-		find: "return { start, source: held.kind };",
-		replace: "return { start: value, source: held.kind };",
+		find: "return useMemo(() => ({ start, source }), [start, source]);",
+		replace: "return useMemo(() => ({ start: value, source }), [value, source]);",
 		tests: ["plugins/tools/test/web.test.ts", "plugins/sessions/test/defaults-form.test.ts"],
 	},
 	{
 		rule: "a make form is never blank: an overridden thing it can't read from the start gives the kind's first values",
 		file: "src/things/overridden-start.ts",
-		find: 'else if (start === undefined && held.kind === "denied") setStart(first);',
+		find: 'else if (start === undefined && source === "denied") setStart(first);',
 		replace: "",
 		tests: ["plugins/tools/test/web.test.ts", "plugins/sessions/test/defaults-form.test.ts"],
 	},
@@ -1646,8 +1732,8 @@ const REVIEW_1503: readonly Mutation[] = [
 	{
 		rule: "Locate places a thing for a reader let in by a row on it alone",
 		file: "src/things/located.ts",
-		find: 'if (here === undefined) return unnamed(source.thing === "" ? DENIED : letInAtHome(r, source));',
-		replace: "if (here === undefined) return unnamed(DENIED);",
+		find: 'if (source.thing !== "") return unnamed(letInAtHome(r, source, who));',
+		replace: 'if (source.thing !== "") return unnamed(DENIED);',
 		tests: ["test/things/list-objects.test.ts"],
 	},
 	{
@@ -1674,8 +1760,8 @@ const REVIEW_1503: readonly Mutation[] = [
 	{
 		rule: "a thing's move tells the paths of the parties with a row on it",
 		file: "src/things/world.ts",
-		find: 'for (const { partyKey } of this.c.roles.index("here").get(after.thing).values()) parties.add(partyKey);',
-		replace: "",
+		find: 'for (const { partyKey: party } of this.c.roles.index("here").get(after.thing).values()) {\n\t\t\t\tparties.add(party);',
+		replace: 'for (const { partyKey: party } of this.c.roles.index("here").get(after.thing).values()) {',
 		tests: ["test/things/presence-paths.test.ts"],
 	},
 	{
@@ -2071,8 +2157,8 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: a person seen through a group opens",
 		file: "src/things/list-rows.ts",
-		find: 'return party.kind === "person" && memberThrough(r, here, party.person) !== undefined;',
-		replace: "return false;",
+		find: "? memberThrough(r, here, party.person) !== undefined",
+		replace: "? false",
 		tests: ["plugins/things/test/share-names.test.ts"],
 		fails: "a person through Crew opens from",
 	},
@@ -2112,9 +2198,8 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: the sheet warns while the session's Private is unknown",
 		file: "plugins/things/add-people.tsx",
-		find: 'if (held.kind === "loading" || (held.kind === "ready" && info === undefined)) return children("unknown");',
-		replace:
-			'if (held.kind === "loading" || (held.kind === "ready" && info === undefined)) return children("stays");',
+		find: 'if (held.kind === "loading") return children("unknown");',
+		replace: 'if (held.kind === "loading") return children("stays");',
 		tests: ["plugins/things/test/share-adding.test.ts"],
 		fails: "unknown Private: warned, Add waits",
 	},
@@ -2217,7 +2302,7 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1699: a kind with no view of its own shows no Share on its face",
 		file: "src/things/thing-page.ts",
-		find: "share: page?.face?.share ?? heading?.face?.share ?? (page?.info.views.length ?? 0) > 0,",
+		find: "share: page?.face?.share ?? heading?.face?.share ?? (page?.views.length ?? 0) > 0,",
 		replace: "share: page?.face?.share ?? heading?.face?.share ?? true,",
 		tests: ["plugins/things/test/settings-kind-face.test.ts"],
 		fails: "no view: configuration, shared through its place",
@@ -2702,31 +2787,31 @@ const PEOPLE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1607 an owner's sheet offers no removal",
 		file: "plugins/things/person-manage.tsx",
-		find: "const manage = row.owner ? undefined : owners;",
-		replace: "const manage = owners;",
+		find: 'const manage = row.owner || owners.kind !== "ready" ? undefined : owners.held.plain;',
+		replace: 'const manage = owners.kind !== "ready" ? undefined : owners.held.plain;',
 		tests: ["plugins/things/test/pi-overviews.test.ts"],
 		fails: "an owner is not removed",
 	},
 	{
 		rule: "ERNDL-1607 an owner's roles on their sheet remove nothing (no place's Share held)",
 		file: "plugins/things/person-manage.tsx",
-		find: "const held = useWorkspaceIf(removable ? role.workspace : undefined);",
-		replace: "const held = useWorkspace(removable ? role.workspace : undefined);",
+		find: "const held = useWorkspace(removable ? role.workspace : undefined, NO_READ);",
+		replace: "const held = useWorkspace(role.workspace, NO_READ);",
 		tests: ["plugins/things/test/pi-overviews.test.ts"],
 		fails: "an owner's roles remove nothing",
 	},
 	{
 		rule: "ERNDL-1592 a place's hold without an id holds nothing, not Pi (the Settings face's holds)",
 		file: "src/things/thing-page.ts",
-		find: "workspace === null || workspace === undefined ? undefined : { workspace }",
-		replace: "{ workspace: workspace ?? PI_WORKSPACE }",
+		find: "useHeld<typeof Workspace, R>(Workspace, workspace === undefined ? undefined : { workspace }, read);",
+		replace: 'useHeld<typeof Workspace, R>(Workspace, { workspace: workspace ?? ("" as WorkspaceId) }, read);',
 		tests: ["plugins/things/test/settings-manage.test.ts"],
 		fails: '{"workspace":""}',
 	},
 	{
 		rule: "ERNDL-1592 a place's Delete shows the place above it",
 		file: "plugins/things/workspace-settings.tsx",
-		find: 'if (parent !== null) host.openTarget({ kind: "workspace", workspace: parent });',
+		find: 'if (parent !== null) links.open({ kind: "workspace", workspace: parent });',
 		replace: "",
 		tests: ["plugins/things/test/settings-manage.test.ts"],
 	},
@@ -2790,8 +2875,8 @@ const AGENT_TOOLS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1547: a session right below Pi is said to be so",
 		file: "plugins/harness/agent-tools.ts",
-		find: "if (parent === undefined || path.length === 2)",
-		replace: "if (parent === undefined)",
+		find: "parent === undefined || path.length === 2",
+		replace: "parent === undefined",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
 	{
@@ -2873,14 +2958,14 @@ const WHERE_THEY_ARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1596: a row's toolsIn falls back to its interface's namespace",
 		file: "plugins/harness/agent-tools.ts",
-		find: "\tconst shared = agentKind(row.implements);\n\treturn namespaces.has(shared) ? shared : undefined;",
+		find: "\tconst shared = agentKind(row.implements);\n\treturn namespaces.names.has(shared) ? shared : undefined;",
 		replace: "\treturn undefined;",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
 	{
 		rule: "ERNDL-1596: a row's toolsIn names only a namespace the conversation has",
 		file: "plugins/harness/agent-tools.ts",
-		find: "\tif (namespaces.has(own)) return own;",
+		find: "\tif (namespaces.names.has(own)) return own;",
 		replace: "\treturn own;",
 		tests: ["plugins/harness/test/agent-tools.test.ts"],
 	},
@@ -2989,6 +3074,166 @@ const WHERE_THEY_ARE: readonly Mutation[] = [
 		find: '["type", agentKind(sent.type)],',
 		replace: '["type", sent.type],',
 		tests: ["plugins/mentions/test/worker.test.ts"],
+	},
+];
+
+/** Deleting a thing, option R (target §22): the running calls, and the cleanups run again after them. */
+const CALLS = "test/things/calls.test.ts";
+const JOBS = "test/things/jobs.test.ts";
+
+/** The rules of the running calls and the cleanups waiting for them (`calls.ts`, target §22 step 3). */
+const RUNNING_CALLS: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1251 every method of a kind's object runs counted",
+		file: "src/things/thing-server.ts",
+		find: "runningCalls().run(thing, workspace, own as Method, first, second);",
+		replace: "(own as Method)(first, second);",
+		tests: ["test/things/thing-server.test.ts"],
+		fails: "every method call is counted under its thing",
+	},
+	{
+		rule: "ERNDL-1251 only a method's function is counted, anything else left to Chord's check",
+		file: "src/things/thing-server.ts",
+		find: 'if (typeof own === "function")',
+		replace: "if (own !== undefined)",
+		tests: ["test/things/thing-server.test.ts"],
+		fails: "a method that is no function fails the object",
+	},
+	{
+		rule: "ERNDL-1251 an older holder's replacement is counted until it settles",
+		file: "src/things/thing-server.ts",
+		find: "return at.calls().run(at.thing, at.workspace, (old, context) => call(old, context, current), args, ctx);",
+		replace: "return call(args, ctx, current);",
+		tests: ["test/things/thing-server.test.ts"],
+		fails: "a replacement is counted from its entry until it settles",
+	},
+	{
+		rule: "ERNDL-1251 a call counts under the workspace it is held in",
+		file: "src/things/calls.ts",
+		find: "\t\tif (workspace !== thing) this.#enter(workspace);\n",
+		replace: "",
+		tests: ["test/things/thing-server.test.ts"],
+		fails: "every method call is counted where it is held",
+	},
+	{
+		rule: "ERNDL-1251 a watch counts the calls started while it watches",
+		file: "src/things/calls.ts",
+		find: "\t\tif (watched !== undefined) watched.starts++;\n",
+		replace: "",
+		tests: [CALLS],
+		fails: "a call started after the mark is seen",
+	},
+	{
+		rule: "ERNDL-1251 an id's count goes once its calls ended",
+		file: "src/things/calls.ts",
+		find: "\t\tthis.#running.delete(id);\n",
+		replace: "\t\tthis.#running.set(id, 0);\n",
+		tests: [CALLS],
+		fails: "no entry is left once the calls ended",
+	},
+	{
+		rule: "ERNDL-1251 a call's count ends when its answer settles",
+		file: "src/things/calls.ts",
+		find: "\t\tanswer.then(settled, settled);\n",
+		replace: "\t\tanswer.then(settled);\n",
+		tests: [CALLS],
+		fails: "a rejected call leaves its count",
+	},
+	{
+		rule: "ERNDL-1251 quiet needs no call running at the mark",
+		file: "src/things/calls.ts",
+		find: "return mark.running === 0 && this.#runningNow() === 0",
+		replace: "return this.#runningNow() === 0",
+		tests: [CALLS],
+		fails: "a call running at the mark is seen",
+	},
+	{
+		rule: "ERNDL-1251 quiet needs no call started since the mark",
+		file: "src/things/calls.ts",
+		find: " && this.#watched.starts === mark.starts;",
+		replace: ";",
+		tests: [CALLS],
+		fails: "a call started after the mark is seen",
+	},
+	{
+		rule: "ERNDL-1251 a cleanup's mark is taken before it runs",
+		file: "src/things/calls.ts",
+		find: "\t\t\tconst mark = watch.mark();\n\t\t\tawait cleanup();\n",
+		replace: "\t\t\tawait cleanup();\n\t\t\tconst mark = watch.mark();\n",
+		tests: [JOBS],
+		fails: "a call started after the run's mark is run again for",
+	},
+	{
+		rule: "ERNDL-1251 a cleanup beside a call runs again",
+		file: "src/things/calls.ts",
+		find: "\t\t\tif (watch.quietSince(mark)) return;\n",
+		replace: "\t\t\treturn;\n",
+		tests: [JOBS],
+		fails: "the run waits for the calls beside it",
+	},
+	{
+		rule: "ERNDL-1251 a cleanup runs again only once no call runs",
+		file: "src/things/calls.ts",
+		find: "\t\t\tawait watch.idle(ctx);\n",
+		replace: "\t\t\tawait new Promise((resolve) => setImmediate(resolve));\n",
+		tests: [JOBS],
+		fails: "nothing more runs while the run waits",
+	},
+	{
+		rule: "ERNDL-1251 a stopped cleanup starts no further run",
+		file: "src/things/calls.ts",
+		find: "\t\t\tctx.abortSignal?.throwIfAborted();\n",
+		replace: "",
+		tests: [CALLS],
+		fails: "a stopped job starts no further run",
+	},
+	{
+		rule: "ERNDL-1251 a thing's retirement runs until quiet",
+		file: "src/things/lifecycle.ts",
+		find: "(once) => untilQuiet(store.calls(), row.thing, () => retireOnce(row, store, once), once),",
+		replace: "(once) => retireOnce(row, store, once),",
+		tests: [JOBS],
+		fails: "the run waits for the calls beside it",
+	},
+	{
+		rule: "ERNDL-1251 a gone workspace's telling runs until quiet",
+		file: "src/things/removal.ts",
+		find: "(once) => untilQuiet(store.calls(), workspace, () => tellOnce(workspace, store, once), once),",
+		replace: "(once) => tellOnce(workspace, store, once),",
+		tests: [JOBS],
+		fails: "the telling runs again after a call held in the workspace",
+	},
+	{
+		rule: "ERNDL-1251 a `made` hook runs counted",
+		file: "src/things/pending-makes.ts",
+		find: "await this.#store.calls().run(args.thing, args.workspace, made, args, ctx);",
+		replace: "await made(args, ctx);",
+		tests: ["test/things/pending-makes.test.ts"],
+		fails: "the delete runs again after the made beside it",
+	},
+	{
+		rule: "ERNDL-1251 the server is denied once the workspace it holds a thing in is gone",
+		file: "src/things/admission.ts",
+		find: "holder ? serverDecision(found, contract, () => allow({ granted: all, caller: SERVER })) : DENIED,",
+		replace: "serverDecision(found, contract, () => allow({ granted: all, caller: SERVER })),",
+		tests: ["test/things/admission.test.ts"],
+		fails: "denied once its workspace is gone",
+	},
+	{
+		rule: "ERNDL-1251 a server reference held at Pi's alias is let in",
+		file: "src/things/admission.ts",
+		find: "\tif (workspace === PI_WORKSPACE) return constant(true);\n",
+		replace: "",
+		tests: ["test/things/admission.test.ts"],
+		fails: "a reference held at Pi's alias is admitted",
+	},
+	{
+		rule: "ERNDL-1251 a stopped cleanup starts no run, the first too",
+		file: "src/things/calls.ts",
+		find: "\t\t\tctx.abortSignal?.throwIfAborted();\n\t\t\tif (run > 0)",
+		replace: "\t\t\tif (run > 1) ctx.abortSignal?.throwIfAborted();\n\t\t\tif (run > 0)",
+		tests: [CALLS],
+		fails: "a stopped job starts no run",
 	},
 ];
 
@@ -3757,11 +4002,13 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: ["plugins/notes/test/notes-view.test.ts"],
 	},
 	{
+		// The hook's Node cases, on page stand-ins (`test/action.test.tsx`).
 		rule: "useAction stays pending while any of overlapping calls is out",
-		file: "src/things/contract.web.ts",
-		find: ".finally(() => setRunning((count) => count - 1));",
-		replace: ".finally(() => setRunning(0));",
-		tests: ["plugins/things/test/contract.web.test.ts"],
+		file: "src/api/v1/web/action.ts",
+		find: "? { ...before, running: before.running - 1, error: error ?? before.error }",
+		replace: "? { ...before, running: 0, error: error ?? before.error }",
+		tests: ["test/action.test.tsx"],
+		fails: "the first call is still out",
 	},
 	{
 		rule: "a run cut off by five crashes is started again (never given up)",
@@ -3858,7 +4105,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "target §6, §7: the host helpers take a kind implementing an interface, its held things' parts typed by its merged contract",
 		file: "src/things/kind.ts",
-		find: 'export type AnyKind = Pick<ThingKind, "kind" | "name" | "contract" | "info" | "~input" | "~views">;',
+		find: 'export type AnyKind = Pick<ThingKind, "kind" | "name" | "contract" | "info" | "~input">;',
 		replace: "export type AnyKind = ThingKind;",
 		tests: ["plugins/harness/test/thing-harness.test.ts", "test/things/thing-page.test.ts"],
 		types: true,
@@ -3915,9 +4162,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a telling looks each kind's workspaceGone up as it calls it",
 		file: "src/things/removal.ts",
-		find: "for (const kind of store.workspaceGoneNames()) {\n\t\t\t\t\t\tconst workspaceGone = store.workspaceGoneOf(kind);",
+		find: "for (const kind of store.workspaceGoneNames()) {\n\t\tconst workspaceGone = store.workspaceGoneOf(kind);",
 		replace:
-			"const taken = store.workspaceGoneNames().map((kind) => [kind, store.workspaceGoneOf(kind)] as const);\n\t\t\t\t\tfor (const [kind, workspaceGone] of taken) {",
+			"const taken = store.workspaceGoneNames().map((kind) => [kind, store.workspaceGoneOf(kind)] as const);\n\tfor (const [kind, workspaceGone] of taken) {",
 		tests: ["test/things/removal.test.ts"],
 	},
 	{
@@ -4097,8 +4344,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "target \u00a74: `made` is retried until it succeeds",
 		file: "src/things/pending-makes.ts",
-		find: "\t\t\tawait made(madeArgsOf(make), ctx);",
-		replace: "\t\t\tawait made(madeArgsOf(make), ctx).catch(() => {});",
+		find: "await this.#store.calls().run(args.thing, args.workspace, made, args, ctx);",
+		replace: "await this.#store.calls().run(args.thing, args.workspace, made, args, ctx).catch(() => {});",
 		tests: ["test/things/pending-makes.test.ts"],
 	},
 	{
@@ -4161,8 +4408,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a read of an archive list that got its turn takes what is asked from then on",
 		file: "src/things/world.ts",
-		find: "\t\tlist.queued = false;\n\t}\n",
-		replace: "\t}\n",
+		find: "started: () => {\n\t\t\t\tlist.queued = false;\n\t\t\t},",
+		replace: "started: () => {},",
 		tests: ["test/things/archived-lists.test.ts"],
 	},
 	{
@@ -4793,9 +5040,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1346 s1: ThingKind stands for any kind (types)",
 		file: "src/things/kind.ts",
-		find: "export type ThingKind<C extends Contract = Contract, I = unknown, F = unknown, W extends ViewIds = ViewIds> = {",
-		replace:
-			"export type ThingKind<C extends Contract = Contract, I = unknown, F = undefined, W extends ViewIds = ViewIds> = {",
+		find: "export type ThingKind<C extends Contract = Contract, I = unknown, F = unknown> = {",
+		replace: "export type ThingKind<C extends Contract = Contract, I = unknown, F = undefined> = {",
 		tests: ["test/things/kind.test.ts"],
 		types: true,
 	},
@@ -4907,7 +5153,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1346 s4: a kind registers on the page without its look",
 		file: "src/things/thing-page.ts",
-		find: "collect(self, ThingPages, [\n\t\t\t{ kind: Kind.name, info: Kind.info, contract: Kind.contract, follows: NO_FOLLOWS, views: [] },\n\t\t]);",
+		find: "collect(self, ThingPages, [\n\t\t\t{ kind: Kind.name, info: Kind.info, contract: Kind.contract, reads: NO_READS, views: [] },\n\t\t]);",
 		replace: "",
 		tests: ["test/things/thing-page.test.ts"],
 	},
@@ -5343,28 +5589,30 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the picker's agents append the next page at more (in a browser)",
 		file: "src/things/lists-page.ts",
-		find: "rows: appended(shown.rows, page.rows)",
+		find: "rows: appended(pages.rows, page.rows)",
 		replace: "rows: page.rows",
 		tests: ["plugins/things/test/lists-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a whole list's hold names its list (in a browser)",
-		file: "src/things/lists-page.ts",
-		find: "const hold = useThingHold<WholeContract>(Type, params, LIST);",
-		replace: "const hold = useThingHold<WholeContract>(Type, params);",
+		// A list hook's read set is its hold's follow (`followedOf`): undone where the hold is sent, its follow sent after.
+		file: "src/api/v1/web/held-store.ts",
+		find: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT, follow === undefined ? undefined : { follow });",
+		replace:
+			"ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT);\n\t\t\t\tif (follow !== undefined) followMembers(ref, follow);",
 		tests: ["plugins/things/test/lists-page.test.ts"],
 		fails: "its list travelled in its hold",
 	},
 	{
 		rule: "ERNDL-1476: a take's follow set travels in its hold",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT, follow === undefined ? undefined : { follow });",
 		replace: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT);",
 		tests: ["test/held.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a held entry follows the union of what its takes named",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "union = new Set(followed);",
 		replace: "union = new Set();",
 		tests: ["test/held.test.ts"],
@@ -5372,7 +5620,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1476: a take within the linger lets go of nothing",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t}",
 		replace:
 			"\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t\tentry.lease?.();\n" +
@@ -5381,56 +5629,63 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1476: a kind's view holds with its follow (in a browser)",
+		// The view's own hold follows its `read` by construction (`followedOf`); the page host's early hold of the view an
+		// address names follows what the registration recorded.
 		file: "src/things/thing-page.ts",
-		find: "paramsOf<K>(workspace, thing), { follow });",
-		replace: "paramsOf<K>(workspace, thing));",
+		find: "for (const view of views) if (view.read !== undefined && view.read.length > 0) reads.set(view.id, view.read);",
+		replace: "",
 		tests: ["test/open-request-waves.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: the page host holds the thing view an address names while Locate loads (in a browser)",
 		file: "src/things/page-view.ts",
-		find: "useHeld<Contract>(early?.contract ?? Workspace, params, { follow: early?.follow });",
+		find: "useHeld<Contract, readonly string[]>(early?.contract ?? Workspace, params, early?.read ?? NO_READ);",
 		replace: "",
 		tests: ["test/open-request-waves.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a workspace's address holds its Workspace beside Locate (in a browser)",
 		file: "src/things/page-view.ts",
-		find: "useHeld(Workspace, own ? { workspace: target.workspace } : undefined);",
+		find: "useHeld(Workspace, own ? { workspace: target.workspace } : undefined, NO_READ);",
 		replace: "",
 		tests: ["test/open-request-waves.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: the group page's hold names its members (in a browser)",
 		file: "plugins/things/group-view.tsx",
-		find: "useThingHold(Group, { group }, MEMBERS);",
-		replace: "useThingHold(Group, { group });",
+		// The head reads the info alone and the parts its members too, mounted at once: parts mounted after the head's
+		// answer send a follow of their own.
+		find: "\t\t\t<GroupParts group={group} texts={texts} workspace={workspace} />\n",
+		replace: "\t\t\t{info === undefined ? null : <GroupParts group={group} texts={texts} workspace={workspace} />}\n",
 		tests: ["plugins/things/test/group-view.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a person's details hold Person naming their groups (in a browser)",
 		file: "plugins/things/person-details.tsx",
-		find: 'const GROUPS = { follow: ["groups"] } as const;',
-		replace: "const GROUPS = { follow: [] } as const;",
+		// The person page holds the person once for its name and details, with the details' read set.
+		find: "const hold = usePerson(useAdmitted(person), GROUPS);\n\tconst value = useMemo",
+		replace: 'const hold = usePerson(useAdmitted(person), ["info"] as const);\n\tconst value = useMemo',
+		tests: ["plugins/things/test/person-view.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: the person page's name and details share PersonHeld's one hold (in a browser)",
+		file: "plugins/things/person-details.tsx",
+		// Undone, each part holds the person on its own, the name reading the info alone: the groups come in a follow of
+		// their own (the details' data stays whole, unlike the rule above).
+		find: "return shared?.person === person ? shared.hold : undefined;",
+		replace: "return undefined;",
 		tests: ["plugins/things/test/person-view.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a path Locate rejects lets go of the address's own objects (in a browser)",
 		file: "src/things/page-view.ts",
-		find: 'const rejected = rows.kind === "denied" || (rows.kind === "ready" && !real);',
+		find: 'const rejected = rows.kind === "denied" || (route.kind === "target" && rows.kind === "ready" && !real);',
 		replace: "const rejected = false;",
 		tests: ["plugins/things/test/page-view.test.ts"],
 	},
 	{
-		rule: "ERNDL-1476: a follow naming no followed member is refused also while a holder follows all",
-		file: "src/api/v1/web/held.ts",
-		find: 'if (follow !== "all") followMembers(entry.ref, follow)();',
-		replace: "",
-		tests: ["test/held.test.ts"],
-	},
-	{
 		rule: "ERNDL-1476: a follow naming no followed member is refused for its taker alone",
-		file: "src/api/v1/web/held.ts",
+		file: "src/api/v1/web/held-store.ts",
 		find: "if (namesNoFollowedMember(error)) return refusedAlone(error);",
 		replace: "",
 		tests: ["test/held.test.ts"],
@@ -5439,24 +5694,25 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1476: a thing's row opens the view the order picks from its facts (in a browser)",
 		file: "src/things/use-view-order.ts",
-		find: 'host.openTarget(target, ordered.kind === "view" ? { kind: "view", view: ordered.entry.view } : SETTINGS);',
-		replace: "host.openTarget(target);",
+		find: 'links.open(target, ordered.kind === "view" ? { kind: "view", view: ordered.entry.id } : SETTINGS);',
+		replace: "links.open(target);",
 		tests: ["test/open-request-waves.test.ts"],
 	},
 	{
 		rule: "ERNDL-1541: a Selection's list runs under the workspace its hook names (in a browser)",
 		file: "src/things/lists-page.ts",
-		find: "workspace: options.workspace },",
-		replace: 'workspace: "" as WorkspaceId },',
+		find: "const params = { screen, selection: selection.name, workspace: options.workspace };",
+		replace: 'const params = { screen, selection: selection.name, workspace: "" as WorkspaceId };',
 		tests: ["plugins/things/test/lists-page.test.ts"],
 		fails: "a.rows.length === 30 && a.moreAfter === false",
 	},
 	{
 		rule: "the picker's agents read a first page at each query (in a browser)",
 		file: "src/things/lists-page.ts",
-		find: '\t}, [ref, state, query]);\n\tif (hold.kind === "refused")',
-		replace: '\t}, [ref, state]);\n\tif (hold.kind === "refused")',
+		find: "}, [agents, current, query]);",
+		replace: "}, [agents, current]);",
 		tests: ["plugins/things/test/lists-page.test.ts"],
+		fails: 'a.rows[1].name === "S01"',
 	},
 	{
 		rule: "ERNDL-1249: the fixed things are written in their workspace's make commit",
@@ -5656,6 +5912,7 @@ const MUTATIONS: readonly Mutation[] = [
 	...RESHAPED,
 	...PEOPLE_PAGES,
 	...MOVES,
+	...RUNNING_CALLS,
 	...NEWCOMER,
 	...OWNERS,
 	...GUESTS_ROWS,
@@ -5692,9 +5949,9 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a workspace's Settings groups kinds of one interface with a heading as one row",
-		file: "plugins/things/workspace-settings.tsx",
-		find: "const key = heading === undefined ? kind : implemented;",
-		replace: "const key = kind;",
+		file: "src/things/kind-groups.ts",
+		find: "const heading = inputs.headingOf(kind);",
+		replace: "const heading = undefined as ReturnType<typeof inputs.headingOf>;",
 		tests: ["plugins/things/test/workspace-settings.test.ts"],
 		fails: "data-things-interface-group",
 	},
@@ -5716,7 +5973,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the add sheet sends a kind made elsewhere there, wherever it is opened (MakeElsewhere)",
 		file: "plugins/things/add-thing.tsx",
-		find: " ?? registered?.get(offer.kind)?.open;",
+		find: " ?? elsewhere?.get(offer.kind)?.open;",
 		replace: ";",
 		tests: ["plugins/coding/test/coding-app.test.ts"],
 		fails: "data-coding-start-composer",
