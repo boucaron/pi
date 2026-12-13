@@ -1,0 +1,65 @@
+# Delegate Example
+
+Hand a task to a child session that runs inside the parent's own process — no fork, no child OS
+process — and return the child's final text to the parent transcript.
+
+## What it shows
+
+- **In-process child session**: `SessionManager.inMemory(cwd)` + `createAgentSession()` builds a
+  headless session with a fresh message history, in the same Node process as the parent.
+- **Engineered context per child**: the child starts from its system prompt plus the pushed
+  instruction, so it does not inherit the parent's accumulated transcript. Only its final answer comes
+  back.
+- **The caller states the return contract**: `task` is the work and `expectation` (optional) is the
+  shape, length, or fields the caller wants back. The child never sees the parent transcript, so both
+  travel in the instruction the tool composes.
+- **Depth passed at the call**: a module `WeakMap` keyed by session manager records each session's
+  depth before `createAgentSession()`. The child reads its own depth in its tool call, so a chain is
+  bounded without any model-facing parameter. `MAX_DEPTH = 3`: the fourth generation refuses with an
+  `isError` result instead of spawning.
+- **Uniform children**: every level uses the same resource loader, so each child keeps extensions,
+  the `delegate` tool, and compaction. Recursion stops at the depth guard, not at a specially
+  configured last level.
+- **Live output in the parent**: the child's text deltas are bridged into the tool call via
+  `onUpdate`, so progress appears inside the parent's tool card.
+- **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the
+  child shares the parent's event loop, so cancel asks it to stop.
+
+## How to run
+
+```bash
+pi -e examples/extensions/delegate/index.ts
+```
+
+Then ask the parent to delegate something self-contained, for example:
+
+```
+Use delegate to list the files in this directory, expecting two sentences with no preamble.
+```
+
+The second half becomes the `expectation` parameter, which the tool appends to the child's
+instruction under "Return format the caller expects:". Omit it and the child receives the bare task.
+
+To see the depth limit, ask the child to delegate the same task again: each generation hands the task
+down until depth 3 answers `Depth limit reached (3)`.
+
+## Notes and limits
+
+- **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
+  (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child
+  with `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
+- **One child at a time.** The tool blocks until the child finishes; there is no parallel mode.
+- **Same cwd as the parent.** A child in another project would load that project's context files and
+  extensions with the parent's privileges, which is why the PoC keeps one directory.
+- **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
+  model's job via the `context` tool, not something this example does automatically. `expectation`
+  steers what comes back, not how much of it: a child asked for two sentences can write ten.
+- **Child usage is not reported.** Token spend inside the child does not reach the parent's totals.
+- **The child session stays alive.** The manager is in-memory, so nothing is written to disk, but the
+  run can still be inspected or stopped afterwards.
+
+## Comparison with the `subagent` example
+
+`subagent/` spawns a separate `pi` process and parses its JSONL output: real OS isolation, hard kill
+on cancel, and no depth guard. This example drops the fork and the isolation in exchange for visibility
+inside the parent, tighter control over the child's session, and a recursion bound.
