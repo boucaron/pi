@@ -22,6 +22,10 @@ process — and return the child's final text to the parent transcript.
   configured last level.
 - **Live output in the parent**: the child's text deltas are bridged into the tool call via
   `onUpdate`, so progress appears inside the parent's tool card.
+- **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
+  lists its tool calls (`> bash find src …`, then the last output line, then `v … (1.5s)`) and the
+  current reply line. The widget is display state, so none of this enters the parent session; it is
+  cleared when the child finishes. With `hasUI: false` (print mode) the widget is skipped entirely.
 - **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the
   child shares the parent's event loop, so cancel asks it to stop.
 

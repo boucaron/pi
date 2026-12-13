@@ -68,10 +68,17 @@ function createTool(): ToolDefinition {
 	return registered;
 }
 
-function createContext(sessionManager: object): ExtensionToolContext {
+function createContext(
+	sessionManager: object,
+	ui: { hasUI: boolean; setWidget: (key: string, lines?: string[] | undefined) => void } = {
+		hasUI: false,
+		setWidget: () => {},
+	},
+): ExtensionToolContext {
 	return {
 		cwd: "/tmp",
-		hasUI: false,
+		hasUI: ui.hasUI,
+		ui,
 		sessionManager,
 		model: { provider: "faux", id: "faux-model" },
 		thinkingLevel: "high",
@@ -90,7 +97,13 @@ describe("delegate example extension", () => {
 	let tool: ToolDefinition;
 	const harnesses: Harness[] = [];
 
-	function createFakeChild(options: { text?: string; stopReason?: "stop" | "error"; deltas?: string[] }): {
+	function createFakeChild(options: {
+		text?: string;
+		stopReason?: "stop" | "error";
+		deltas?: string[];
+		/** Agent events to emit after subscribing, for the activity view. */
+		events?: unknown[];
+	}): {
 		child: FakeChild;
 		calls: { abort: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn>; prompts: string[] };
 	} {
@@ -100,6 +113,9 @@ describe("delegate example extension", () => {
 				calls.subscribe(listener);
 				for (const delta of options.deltas ?? []) {
 					listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
+				}
+				for (const event of options.events ?? []) {
+					listener(event);
 				}
 				return () => {};
 			},
@@ -119,7 +135,9 @@ describe("delegate example extension", () => {
 		return { child, calls };
 	}
 
-	function stubChild(options: { text?: string; stopReason?: "stop" | "error"; deltas?: string[] } = {}): {
+	function stubChild(
+		options: { text?: string; stopReason?: "stop" | "error"; deltas?: string[]; events?: unknown[] } = {},
+	): {
 		child: FakeChild;
 		calls: { abort: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn>; prompts: string[] };
 		options: CreateOptions[];
@@ -240,6 +258,76 @@ describe("delegate example extension", () => {
 			expect(childRuntime.registerProvider).toHaveBeenCalledWith(PARENT_PROVIDERS.configId, PARENT_PROVIDERS.config);
 			// The session runs on the runtime the registrations were copied into.
 			expect(stub.options[0].modelRuntime).toBe(childRuntime);
+		});
+	});
+
+	describe("activity widget", () => {
+		const toolEvents = (partialText?: string) => [
+			{
+				type: "tool_execution_start",
+				toolCallId: "call-1",
+				toolName: "bash",
+				args: { command: "find src -name '*.ts'" },
+			},
+			{
+				type: "tool_execution_update",
+				toolCallId: "call-1",
+				toolName: "bash",
+				partialResult:
+					partialText === undefined
+						? undefined
+						: { content: [{ type: "text", text: `src/a.ts\n${partialText}` }] },
+			},
+			{ type: "tool_execution_end", toolCallId: "call-1", toolName: "bash", isError: false, durationMs: 1500 },
+		];
+
+		it("shows what the child is doing in the parent widget", async () => {
+			const setWidget = vi.fn();
+			stubChild({ text: "answer", events: toolEvents("src/b.ts") });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			const snapshots = setWidget.mock.calls.map((call) => call[1] as string[] | undefined).filter(Boolean);
+			const shown = snapshots.at(-1) ?? [];
+			expect(shown.some((line) => line.includes("bash find src -name '*.ts'"))).toBe(true);
+			expect(shown.some((line) => line.includes("src/b.ts"))).toBe(true);
+			expect(shown.some((line) => line.startsWith("v bash") && line.endsWith("(1.5s)"))).toBe(true);
+		});
+
+		it("clears the widget once the child finishes", async () => {
+			const setWidget = vi.fn();
+			stubChild({ text: "answer", events: toolEvents("src/b.ts") });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
+		});
+
+		it("leaves the widget alone when there is no UI", async () => {
+			const setWidget = vi.fn();
+			stubChild({ text: "answer", events: toolEvents("src/b.ts") });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: false, setWidget }),
+			);
+
+			expect(setWidget).not.toHaveBeenCalled();
 		});
 	});
 

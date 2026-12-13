@@ -32,6 +32,45 @@ const MAX_DEPTH = 3;
  */
 const sessionDepth = new WeakMap<object, number>();
 
+/** Widget key for the live child activity view. */
+const WIDGET_KEY = "delegate";
+
+/** One display line: whitespace flattened, trimmed to `max` characters. */
+function oneLine(text: string, max: number): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/**
+ * Preview of a tool call's arguments. The useful part is usually one field (`command`, `path`),
+ * so pick it instead of dumping the whole object.
+ */
+function argPreview(args: unknown): string {
+	const record = (args ?? {}) as Record<string, unknown>;
+	for (const key of ["command", "path", "pattern", "file_path", "query"]) {
+		const value = record[key];
+		if (typeof value === "string") return value;
+	}
+	return JSON.stringify(record);
+}
+
+/**
+ * Text of a tool's partial result, when it carries any. Tool output is untyped (`any` on the wire),
+ * so this is a trust-boundary read: strings and `{ output }` are what the streaming tools send.
+ */
+function partialText(partialResult: unknown): string {
+	if (typeof partialResult === "string") return partialResult;
+	if (typeof partialResult !== "object" || partialResult === null) return "";
+	const record = partialResult as { content?: unknown; output?: unknown };
+	if (Array.isArray(record.content)) {
+		return record.content
+			.filter((part): part is { type: "text"; text: string } => (part as { type?: unknown })?.type === "text")
+			.map((part) => part.text)
+			.join("");
+	}
+	return typeof record.output === "string" ? record.output : "";
+}
+
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
 		name: "delegate",
@@ -95,11 +134,54 @@ export default function (pi: ExtensionAPI) {
 				tools: ["+context"],
 			});
 
+			// Live view of the child in the parent TUI. A widget is display state, so none of this reaches
+			// the parent transcript; it is cleared when the run ends. Print mode has no editor, so the
+			// guard keeps headless runs untouched.
+			const activity = new Map<string, string>();
+			let childText = "";
+			const showActivity = () => {
+				if (!ctx.hasUI) return;
+				const lines = [...activity.values()];
+				if (childText) lines.push(`reply: ${childText}`);
+				ctx.ui.setWidget(WIDGET_KEY, lines);
+			};
+
 			let partial = "";
 			const unsubscribe = child.subscribe((event) => {
-				if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-					partial += event.assistantMessageEvent.delta;
-					onUpdate?.({ content: [{ type: "text", text: partial }], details: { depth: childDepth, done: false } });
+				switch (event.type) {
+					case "message_update": {
+						if (event.assistantMessageEvent.type !== "text_delta") return;
+						partial += event.assistantMessageEvent.delta;
+						const lines = partial.trimEnd().split("\n");
+						childText = oneLine(lines[lines.length - 1] ?? "", 100);
+						showActivity();
+						onUpdate?.({
+							content: [{ type: "text", text: partial }],
+							details: { depth: childDepth, done: false },
+						});
+						return;
+					}
+					case "tool_execution_start":
+						activity.set(event.toolCallId, `> ${event.toolName} ${oneLine(argPreview(event.args), 90)}`);
+						showActivity();
+						return;
+					case "tool_execution_update": {
+						const start = activity.get(event.toolCallId);
+						if (start === undefined) return;
+						const output = partialText(event.partialResult);
+						const tail = output.trimEnd().split("\n").slice(-1)[0] ?? "";
+						activity.set(event.toolCallId, tail ? `${start} | ${oneLine(tail, 60)}` : start);
+						showActivity();
+						return;
+					}
+					case "tool_execution_end": {
+						const start = activity.get(event.toolCallId);
+						if (start === undefined) return;
+						const seconds = event.durationMs === undefined ? "" : ` (${(event.durationMs / 1000).toFixed(1)}s)`;
+						activity.set(event.toolCallId, `${event.isError ? "x" : "v"} ${start.slice(2)}${seconds}`);
+						showActivity();
+						return;
+					}
 				}
 			});
 
@@ -122,6 +204,8 @@ export default function (pi: ExtensionAPI) {
 			} finally {
 				unsubscribe();
 				signal?.removeEventListener("abort", onAbort);
+				// The run is over: drop the live view so the parent shows only the result.
+				if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined);
 			}
 
 			// The child session is left alive on purpose: nothing is written to disk (in-memory
