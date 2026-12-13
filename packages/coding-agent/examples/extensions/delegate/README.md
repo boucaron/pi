@@ -17,9 +17,10 @@ process — and return the child's final text to the parent transcript.
   depth before `createAgentSession()`. The child reads its own depth in its tool call, so a chain is
   bounded without any model-facing parameter. `MAX_DEPTH = 3`: the fourth generation refuses with an
   `isError` result instead of spawning.
-- **Uniform children**: every level uses the same resource loader, so each child keeps extensions,
-  the `delegate` tool, and compaction. Recursion stops at the depth guard, not at a specially
-  configured last level.
+- **Uniform children**: every level uses the same loader shape and gets compaction, so a child behaves
+  like the parent rather than like a specially configured last level. Recursion stops at the depth guard.
+- **Interaction with the child**: `/child <message>` steers a child that is still running, or continues
+  the finished one; `/child-cancel` stops it; `/child-log` writes its transcript to a file.
 - **Live output in the parent**: the child's text deltas are bridged into the tool call via
   `onUpdate`, so progress appears inside the parent's tool card.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
@@ -46,8 +47,30 @@ Use delegate to list the files in this directory, expecting two sentences with n
 The second half becomes the `expectation` parameter, which the tool appends to the child's
 instruction under "Return format the caller expects:". Omit it and the child receives the bare task.
 
-To see the depth limit, ask the child to delegate the same task again: each generation hands the task
-down until depth 3 answers `Depth limit reached (3)`.
+### Reaching the child afterwards
+
+```text
+/child use rg instead of find
+/child-cancel
+/child-log
+```
+
+The child session is kept for the life of the parent session, so these reach the child that ran last.
+`/child` while the child runs calls `steer()` — the message joins the run in flight instead of starting
+a new turn; once the run is over it calls `prompt()` and the child keeps its own context. Extension
+commands run immediately even while the parent streams, so the steering is usable mid-run.
+
+`/child-log` writes the child's transcript (user, assistant, thinking, tool calls and results, one line
+each) to a file in the temp directory and reports the path.
+
+### The depth limit
+
+To exercise it, the child must have the tool too, which a `-e` example does not give it: extension
+discovery reads `cwd/.pi/extensions` and the agent directory, not the `-e` argument. Install the example
+first (`cp -r examples/extensions/delegate .pi/extensions/`) and ask the child to delegate again: each
+generation passes the task down until depth 3 answers `Depth limit reached (3)`.
+
+Without that install the guard is never reached by prompting — it is covered only by the tests.
 
 ## Notes and limits
 

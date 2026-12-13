@@ -12,7 +12,11 @@
  * Run: pi -e examples/extensions/delegate/index.ts
  */
 
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
+	type AgentSession,
 	createAgentSession,
 	DefaultResourceLoader,
 	type ExtensionAPI,
@@ -35,6 +39,57 @@ const sessionDepth = new WeakMap<object, number>();
 
 /** Widget key for the live child activity view. */
 const WIDGET_KEY = "delegate";
+
+/** The child of the current or last delegation, keyed by the parent's session manager. */
+interface ChildHandle {
+	session: AgentSession;
+	/** True while the child's run is in flight, so a message steers instead of starting a new turn. */
+	running: boolean;
+}
+
+/**
+ * The live child sessions, so `/child`, `/child-cancel` and `/child-log` can reach one after the tool
+ * call has returned. Keyed by session manager for the same reason as `sessionDepth`: that object is
+ * unique per session and available in every tool call and command context.
+ */
+const childSessions = new WeakMap<object, ChildHandle>();
+
+type ChildMessage = AgentSession["state"]["messages"][number];
+
+/** One message of a child transcript, as a readable line. */
+function transcriptLine(message: ChildMessage): string | undefined {
+	switch (message.role) {
+		case "user": {
+			const text =
+				typeof message.content === "string"
+					? message.content
+					: message.content
+							.filter((part) => part.type === "text")
+							.map((part) => part.text)
+							.join(" ");
+			return text ? `user: ${oneLine(text, 120)}` : undefined;
+		}
+		case "assistant": {
+			const parts = message.content.map((part) => {
+				if (part.type === "text") return oneLine(part.text, 80);
+				if (part.type === "thinking") return `~ thinking ${oneLine(part.thinking, 80)}`;
+				return `> ${part.name}`;
+			});
+			const failed = message.errorMessage ? ` (error: ${oneLine(message.errorMessage, 80)})` : "";
+			return parts.length > 0 ? `assistant${failed}: ${parts.join(" | ")}` : undefined;
+		}
+		case "toolResult": {
+			const text = message.content
+				.filter((part) => part.type === "text")
+				.map((part) => part.text)
+				.join(" ");
+			const status = message.isError ? "x" : "v";
+			return `${status} ${message.toolName} ${oneLine(text, 120)}`;
+		}
+		default:
+			return `${message.role}: (not rendered)`;
+	}
+}
 
 /** One display line: whitespace flattened, trimmed to `max` characters. */
 function oneLine(text: string, max: number): string {
@@ -212,6 +267,10 @@ export default function (pi: ExtensionAPI) {
 				tools: ["+context"],
 			});
 
+			// Reachable by the commands below until this session is replaced.
+			const handle: ChildHandle = { session: child, running: true };
+			childSessions.set(ctx.sessionManager, handle);
+
 			// Live view of the child in the parent TUI: thinking, tool calls and reply in the order they
 			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
@@ -264,13 +323,19 @@ export default function (pi: ExtensionAPI) {
 				? `${params.task}\n\nReturn format the caller expects:\n${params.expectation}`
 				: params.task;
 
+			let failed = false;
 			try {
 				await child.prompt(instruction);
+			} catch (error) {
+				failed = true;
+				throw error;
 			} finally {
 				unsubscribe();
 				signal?.removeEventListener("abort", onAbort);
-				// The run is over: drop the live view so the parent shows only the result.
-				if (ctx.hasUI) ctx.ui.setWidget(WIDGET_KEY, undefined);
+				handle.running = false;
+				// The run is over: drop the live view so the parent shows only the result. A failed run keeps
+				// its view, because that panel is what shows what went wrong.
+				if (ctx.hasUI && !failed) ctx.ui.setWidget(WIDGET_KEY, undefined);
 			}
 
 			// The child session is left alive on purpose: nothing is written to disk (in-memory
@@ -300,6 +365,65 @@ export default function (pi: ExtensionAPI) {
 				content: [{ type: "text", text: text ?? "" }],
 				details: { depth: childDepth, aborted: signal?.aborted === true },
 			};
+		},
+	});
+
+	// Interaction with the child while or after a delegation. Extension commands execute immediately,
+	// even while the parent streams (agent-session.ts:2217, dispatched first at 2235 before any queueing),
+	// so `/child` reaches a child whose run is still in flight.
+	pi.registerCommand("child", {
+		description: "Send a message to the child session: steer it while it runs, continue it afterwards",
+		async handler(args, ctx) {
+			const childHandle = childSessions.get(ctx.sessionManager);
+			if (!childHandle) {
+				ctx.ui.notify("No child session yet.", "warning");
+				return;
+			}
+			const message = args.trim();
+			if (!message) {
+				ctx.ui.notify("Usage: /child <message>", "warning");
+				return;
+			}
+
+			if (childHandle.running) {
+				await childHandle.session.steer(message);
+				ctx.ui.notify("Steered the child session.", "info");
+				return;
+			}
+
+			await childHandle.session.prompt(message);
+			const answer = childHandle.session.getLastAssistantText();
+			ctx.ui.notify(answer ? oneLine(answer, 200) : "The child produced no text.", "info");
+		},
+	});
+
+	pi.registerCommand("child-cancel", {
+		description: "Stop the child session",
+		async handler(_args, ctx) {
+			const childHandle = childSessions.get(ctx.sessionManager);
+			if (!childHandle) {
+				ctx.ui.notify("No child session to stop.", "warning");
+				return;
+			}
+			await childHandle.session.abort();
+			ctx.ui.notify("Cancelled the child session.", "info");
+		},
+	});
+
+	pi.registerCommand("child-log", {
+		description: "Write the child session's transcript to a file to inspect it",
+		async handler(_args, ctx) {
+			const childHandle = childSessions.get(ctx.sessionManager);
+			if (!childHandle) {
+				ctx.ui.notify("No child session to read.", "warning");
+				return;
+			}
+			const lines = childHandle.session.state.messages
+				.map(transcriptLine)
+				.filter((line): line is string => line !== undefined);
+			const path = join(tmpdir(), `pi-child-${Date.now()}.md`);
+			await writeFile(path, `# Child session\n\n${lines.join("\n")}\n`, "utf8");
+			ctx.ui.notify(`Child transcript written to ${path}`, "info");
 		},
 	});
 }

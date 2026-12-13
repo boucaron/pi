@@ -1,13 +1,19 @@
 // Tests for the delegate example extension: depth-bounded in-process child sessions.
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
-import type { ExtensionAPI, ExtensionToolContext, ToolDefinition } from "../src/core/extensions/index.ts";
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionToolContext,
+	ToolDefinition,
+} from "../src/core/extensions/index.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
 /**
@@ -32,8 +38,10 @@ interface FakeChild {
 	subscribe(listener: (event: unknown) => void): () => void;
 	abort(): void;
 	prompt(text: string): Promise<void>;
+	/** Steering is what the parent does with a message typed while the child runs. */
+	steer(text: string): Promise<void>;
 	getLastAssistantText(): string | undefined;
-	state: { messages: ReturnType<typeof fauxAssistantMessage>[] };
+	state: { messages: AgentMessage[] };
 	dispose(): void;
 }
 
@@ -55,17 +63,39 @@ const PARENT_PROVIDERS = {
 	config: { api: "openai-completions", baseUrl: "http://127.0.0.1:8080/v1" },
 };
 
-function createTool(): ToolDefinition {
+/** A command as the extension registers it, with the handler the test drives directly. */
+interface FakeCommand {
+	description?: string;
+	handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
+}
+
+function createExtension(): { tool: ToolDefinition; commands: Map<string, FakeCommand> } {
 	let registered: ToolDefinition | undefined;
+	const commands = new Map<string, FakeCommand>();
 	const api = {
 		on: vi.fn(),
 		registerTool(tool: ToolDefinition) {
 			registered = tool;
 		},
+		registerCommand(name: string, command: FakeCommand) {
+			commands.set(name, command);
+		},
 	} as unknown as ExtensionAPI;
 	delegateExtension(api);
 	if (!registered) throw new Error("delegate extension did not register its tool");
-	return registered;
+	return { tool: registered, commands };
+}
+
+/** A command context: enough of `ExtensionCommandContext` for the handlers, which read the session
+ * manager and the UI only. */
+function createCommandContext(
+	sessionManager: object,
+	ui: { notify: ReturnType<typeof vi.fn> },
+): ExtensionCommandContext {
+	return {
+		sessionManager,
+		ui,
+	} as unknown as ExtensionCommandContext;
 }
 
 function createContext(
@@ -95,6 +125,7 @@ function createContext(
 describe("delegate example extension", () => {
 	let tempDir: string;
 	let tool: ToolDefinition;
+	let commands: Map<string, FakeCommand>;
 	const harnesses: Harness[] = [];
 
 	function createFakeChild(options: {
@@ -103,11 +134,29 @@ describe("delegate example extension", () => {
 		deltas?: string[];
 		/** Agent events to emit after subscribing, for the activity view. */
 		events?: unknown[];
+		/** The child's transcript, for `/child-log`. */
+		messages?: FakeChild["state"]["messages"];
+		/** Awaited inside `prompt()`, so a test can call a command while the run is in flight. */
+		promptWait?: Promise<void>;
+		/** Set when the child's run fails outright: `prompt()` rejects. */
+		promptError?: Error;
 	}): {
 		child: FakeChild;
-		calls: { abort: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn>; prompts: string[] };
+		calls: {
+			abort: ReturnType<typeof vi.fn>;
+			subscribe: ReturnType<typeof vi.fn>;
+			prompts: string[];
+			steered: string[];
+			onPromptStart: ((text: string) => void) | undefined;
+		};
 	} {
-		const calls = { abort: vi.fn(), subscribe: vi.fn(), prompts: [] as string[] };
+		const calls = {
+			abort: vi.fn(),
+			subscribe: vi.fn(),
+			prompts: [] as string[],
+			steered: [] as string[],
+			onPromptStart: undefined as ((text: string) => void) | undefined,
+		};
 		const child: FakeChild = {
 			subscribe(listener) {
 				calls.subscribe(listener);
@@ -120,15 +169,22 @@ describe("delegate example extension", () => {
 				return () => {};
 			},
 			abort: calls.abort,
+			steer: async (text: string) => {
+				calls.steered.push(text);
+			},
 			prompt: async (text: string) => {
 				calls.prompts.push(text);
+				await options.promptWait;
+				if (options.promptError) throw options.promptError;
+				calls.onPromptStart?.(text);
 			},
 			getLastAssistantText: () => options.text,
 			state: {
 				messages:
-					options.stopReason === undefined
+					options.messages ??
+					(options.stopReason === undefined
 						? []
-						: [fauxAssistantMessage("partial", { stopReason: options.stopReason })],
+						: [fauxAssistantMessage("partial", { stopReason: options.stopReason })]),
 			},
 			dispose: vi.fn(),
 		};
@@ -136,10 +192,24 @@ describe("delegate example extension", () => {
 	}
 
 	function stubChild(
-		options: { text?: string; stopReason?: "stop" | "error"; deltas?: string[]; events?: unknown[] } = {},
+		options: {
+			text?: string;
+			stopReason?: "stop" | "error";
+			deltas?: string[];
+			events?: unknown[];
+			messages?: FakeChild["state"]["messages"];
+			promptWait?: Promise<void>;
+			promptError?: Error;
+		} = {},
 	): {
 		child: FakeChild;
-		calls: { abort: ReturnType<typeof vi.fn>; subscribe: ReturnType<typeof vi.fn>; prompts: string[] };
+		calls: {
+			abort: ReturnType<typeof vi.fn>;
+			subscribe: ReturnType<typeof vi.fn>;
+			prompts: string[];
+			steered: string[];
+			onPromptStart: ((text: string) => void) | undefined;
+		};
 		options: CreateOptions[];
 	} {
 		const { child, calls } = createFakeChild(options);
@@ -151,6 +221,13 @@ describe("delegate example extension", () => {
 		return { child, calls, options: created };
 	}
 
+	/** A registered command by name, so a test can drive it directly. */
+	function command(name: string): FakeCommand {
+		const found = commands.get(name);
+		if (!found) throw new Error(`no ${name} command registered`);
+		return found;
+	}
+
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-delegate-test-"));
 		mocks.createAgentSession.mockReset();
@@ -160,7 +237,9 @@ describe("delegate example extension", () => {
 			registerProvider: vi.fn(),
 			dispose: vi.fn(),
 		});
-		tool = createTool();
+		const extension = createExtension();
+		tool = extension.tool;
+		commands = extension.commands;
 	});
 
 	afterEach(() => {
@@ -484,6 +563,234 @@ describe("delegate example extension", () => {
 			expect(result.isError).toBe(true);
 			expect(result.content[0]).toMatchObject({ type: "text", text: "half a thought" });
 			expect(result.details).toMatchObject({ depth: 1, stopReason: "error", partial: true });
+		});
+	});
+
+	/** Interaction with the child after a delegation: steer it while it runs, stop it, read it. */
+	describe("child commands", () => {
+		it("warns when no child session exists yet", async () => {
+			const notify = vi.fn();
+
+			await command("child").handler("go", createCommandContext({}, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child session yet.", "warning");
+		});
+
+		it("asks for a message when /child has none", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			const { calls } = stubChild({ text: "answer" });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			await command("child").handler("   ", createCommandContext(manager, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("Usage: /child <message>", "warning");
+			expect(calls.prompts).toEqual(["task"]);
+		});
+
+		it("steers the child while its run is in flight", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			let release!: () => void;
+			const blocking = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const { calls } = stubChild({ text: "answer", promptWait: blocking });
+			const run = tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+			await new Promise((resolve) => setImmediate(resolve));
+
+			await command("child").handler("use rg, not find", createCommandContext(manager, { notify }));
+
+			expect(calls.steered).toEqual(["use rg, not find"]);
+			expect(calls.prompts).toEqual(["task"]);
+			expect(notify).toHaveBeenCalledWith("Steered the child session.", "info");
+
+			release();
+			await run;
+			expect(calls.steered).toHaveLength(1);
+		});
+
+		it("continues the child after its run has finished", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			const { calls } = stubChild({ text: "the answer" });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			await command("child").handler("now check the tests too", createCommandContext(manager, { notify }));
+
+			expect(calls.prompts).toEqual(["task", "now check the tests too"]);
+			expect(notify).toHaveBeenCalledWith("the answer", "info");
+		});
+
+		it("stops the child session on request", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			const { calls } = stubChild({ text: "answer" });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			await command("child-cancel").handler("", createCommandContext(manager, { notify }));
+
+			expect(calls.abort).toHaveBeenCalledTimes(1);
+			expect(notify).toHaveBeenCalledWith("Cancelled the child session.", "info");
+		});
+
+		it("warns when there is no child to stop", async () => {
+			const notify = vi.fn();
+
+			await command("child-cancel").handler("", createCommandContext({}, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child session to stop.", "warning");
+		});
+
+		it("writes the child transcript to a file", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			stubChild({ text: "answer", messages: [fauxAssistantMessage("the child looked around")] });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			await command("child-log").handler("", createCommandContext(manager, { notify }));
+
+			const message = notify.mock.calls[0][0] as string;
+			const path = message.slice(message.lastIndexOf(" ") + 1);
+			expect(readFileSync(path, "utf8")).toContain("the child looked around");
+			rmSync(path);
+		});
+
+		it("warns when there is no child transcript to read", async () => {
+			const notify = vi.fn();
+
+			await command("child-log").handler("", createCommandContext({}, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child session to read.", "warning");
+		});
+
+		it("reports when the child produced no text", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			stubChild({});
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			await command("child").handler("keep going", createCommandContext(manager, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("The child produced no text.", "info");
+		});
+
+		it("continues rather than steers a child whose run failed", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			// The failure happens once: after it, the child answers again.
+			const childOptions = { promptError: new Error("provider failed") as Error | undefined };
+			const { calls } = stubChild(childOptions);
+			await expect(
+				tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager)),
+			).rejects.toThrow("provider failed");
+			childOptions.promptError = undefined;
+
+			await command("child").handler("try again", createCommandContext(manager, { notify }));
+
+			expect(calls.prompts).toEqual(["task", "try again"]);
+			expect(calls.steered).toEqual([]);
+		});
+
+		it("dispatches /child through a real session", async () => {
+			const { calls } = stubChild({ text: "the answer" });
+			const harness = await createHarness({ extensionFactories: [delegateExtension] });
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("delegate", { task: "summarise" }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt("delegate the work");
+			expect(calls.prompts).toEqual(["summarise"]);
+
+			// Typed into the session, so this covers registration and dispatch, not just the handler.
+			await harness.session.prompt("/child keep going");
+
+			// The child's run is over by then, so the command continues it instead of steering it.
+			expect(calls.prompts).toEqual(["summarise", "keep going"]);
+			expect(calls.steered).toEqual([]);
+		});
+
+		it("keeps the activity view when the child's run fails", async () => {
+			const manager = {};
+			const setWidget = vi.fn();
+			stubChild({ promptError: new Error("provider failed") });
+
+			await expect(
+				tool.execute(
+					"test",
+					{ task: "task" },
+					undefined,
+					undefined,
+					createContext(manager, { hasUI: true, setWidget }),
+				),
+			).rejects.toThrow("provider failed");
+
+			expect(setWidget.mock.calls.some(([, lines]) => lines === undefined)).toBe(false);
+		});
+	});
+
+	/** `/child-log` renders the child's transcript, one line per message. */
+	describe("child transcript rendering", () => {
+		async function logFile(messages: AgentMessage[]): Promise<string> {
+			const manager = {};
+			const notify = vi.fn();
+			stubChild({ text: "answer", messages });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+			await command("child-log").handler("", createCommandContext(manager, { notify }));
+
+			const message = notify.mock.calls[0][0] as string;
+			const path = message.slice(message.lastIndexOf(" ") + 1);
+			const contents = readFileSync(path, "utf8");
+			rmSync(path);
+			return contents;
+		}
+
+		it("renders every message kind, including a failed assistant message", async () => {
+			const contents = await logFile([
+				{ role: "user", content: "list the files", timestamp: 1 },
+				fauxAssistantMessage([fauxThinking("let me look at src"), fauxToolCall("bash", { command: "ls src" })], {
+					stopReason: "toolUse",
+				}),
+				{
+					role: "toolResult",
+					toolCallId: "tool_1",
+					toolName: "bash",
+					content: [fauxText("a.ts")],
+					isError: false,
+					timestamp: 2,
+				},
+				fauxAssistantMessage("the answer", { errorMessage: "quota exceeded" }),
+			]);
+
+			expect(contents).toContain("user: list the files");
+			expect(contents).toContain("assistant: ~ thinking let me look at src | > bash");
+			expect(contents).toContain("v bash a.ts");
+			expect(contents).toContain("assistant (error: quota exceeded): the answer");
+		});
+
+		it("marks a failed tool result", async () => {
+			const contents = await logFile([
+				{
+					role: "toolResult",
+					toolCallId: "tool_1",
+					toolName: "bash",
+					content: [fauxText("command not found")],
+					isError: true,
+					timestamp: 2,
+				},
+			]);
+
+			expect(contents).toContain("x bash command not found");
+		});
+
+		it("flattens newlines and truncates a long message", async () => {
+			const contents = await logFile([
+				{ role: "user", content: `line one\nline two ${"x".repeat(200)}`, timestamp: 1 },
+			]);
+
+			expect(contents).toContain("line one line two");
+			expect(contents).toContain("…");
 		});
 	});
 
