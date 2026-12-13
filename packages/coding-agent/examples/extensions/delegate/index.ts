@@ -17,6 +17,7 @@ import {
 	DefaultResourceLoader,
 	type ExtensionAPI,
 	getAgentDir,
+	ModelRuntime,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -66,9 +67,26 @@ export default function (pi: ExtensionAPI) {
 			// compaction exactly as the parent has them, so every level behaves the same.
 			const resourceLoader = new DefaultResourceLoader({ cwd: ctx.cwd, agentDir: getAgentDir() });
 
+			// A child session builds its own model runtime, which only knows the built-in providers:
+			// providers registered by extensions live in the parent's runtime. Copy those registrations
+			// across, or a child on an extension-provided provider (a custom or llama.cpp model) fails
+			// with "No API key found". Credentials come from the agent dir's auth.json, so the copied
+			// provider ids resolve to the same keys the parent uses.
+			const childRuntime = await ModelRuntime.create({});
+			for (const providerId of ctx.modelRegistry.getRegisteredProviderIds()) {
+				const provider = ctx.modelRegistry.getRegisteredNativeProvider(providerId);
+				if (provider) {
+					childRuntime.registerNativeProvider(provider);
+					continue;
+				}
+				const config = ctx.modelRegistry.getRegisteredProviderConfig(providerId);
+				if (config) childRuntime.registerProvider(providerId, config);
+			}
+
 			const { session: child } = await createAgentSession({
 				sessionManager: childManager,
 				resourceLoader,
+				modelRuntime: childRuntime,
 				cwd: ctx.cwd,
 				// Passed explicitly so the child does not silently fall back to the parent's defaults.
 				model: ctx.model,

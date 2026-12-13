@@ -15,11 +15,17 @@ import { createHarness, type Harness } from "./suite/harness.ts";
  * tests must not use. The stub proves the tool's own wiring; it cannot prove that a real nested
  * session runs.
  */
-const mocks = vi.hoisted(() => ({ createAgentSession: vi.fn() }));
+const mocks = vi.hoisted(() => ({ createAgentSession: vi.fn(), modelRuntimeCreate: vi.fn() }));
 
 vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
-	return { ...actual, createAgentSession: mocks.createAgentSession, getAgentDir: () => "/tmp/pi-delegate-agent" };
+	return {
+		...actual,
+		createAgentSession: mocks.createAgentSession,
+		getAgentDir: () => "/tmp/pi-delegate-agent",
+		// The child runtime is stubbed too: the real one reads the agent dir's auth.json and models.json.
+		ModelRuntime: { create: mocks.modelRuntimeCreate },
+	};
 });
 
 interface FakeChild {
@@ -34,11 +40,20 @@ interface FakeChild {
 interface CreateOptions {
 	sessionManager: SessionManager;
 	resourceLoader: unknown;
+	modelRuntime: unknown;
 	cwd: string;
 	model: unknown;
 	thinkingLevel: string;
 	tools: string[];
 }
+
+/** The parent's registrations the child runtime must receive, one of each kind. */
+const PARENT_PROVIDERS = {
+	nativeId: "native-provider",
+	native: { id: "native-provider", api: "openai-completions" },
+	configId: "config-provider",
+	config: { api: "openai-completions", baseUrl: "http://127.0.0.1:8080/v1" },
+};
 
 function createTool(): ToolDefinition {
 	let registered: ToolDefinition | undefined;
@@ -60,6 +75,13 @@ function createContext(sessionManager: object): ExtensionToolContext {
 		sessionManager,
 		model: { provider: "faux", id: "faux-model" },
 		thinkingLevel: "high",
+		modelRegistry: {
+			getRegisteredProviderIds: () => [PARENT_PROVIDERS.nativeId, PARENT_PROVIDERS.configId],
+			getRegisteredNativeProvider: (id: string) =>
+				id === PARENT_PROVIDERS.nativeId ? PARENT_PROVIDERS.native : undefined,
+			getRegisteredProviderConfig: (id: string) =>
+				id === PARENT_PROVIDERS.configId ? PARENT_PROVIDERS.config : undefined,
+		},
 	} as unknown as ExtensionToolContext;
 }
 
@@ -114,6 +136,12 @@ describe("delegate example extension", () => {
 	beforeEach(() => {
 		tempDir = mkdtempSync(join(tmpdir(), "pi-delegate-test-"));
 		mocks.createAgentSession.mockReset();
+		mocks.modelRuntimeCreate.mockReset();
+		mocks.modelRuntimeCreate.mockResolvedValue({
+			registerNativeProvider: vi.fn(),
+			registerProvider: vi.fn(),
+			dispose: vi.fn(),
+		});
 		tool = createTool();
 	});
 
@@ -197,6 +225,21 @@ describe("delegate example extension", () => {
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
 
 			expect(child.dispose).not.toHaveBeenCalled();
+		});
+
+		it("copies the parent's provider registrations into the child runtime", async () => {
+			const stub = stubChild({ text: "answer" });
+
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+
+			const childRuntime = (await mocks.modelRuntimeCreate.mock.results[0]?.value) as {
+				registerNativeProvider: ReturnType<typeof vi.fn>;
+				registerProvider: ReturnType<typeof vi.fn>;
+			};
+			expect(childRuntime.registerNativeProvider).toHaveBeenCalledWith(PARENT_PROVIDERS.native);
+			expect(childRuntime.registerProvider).toHaveBeenCalledWith(PARENT_PROVIDERS.configId, PARENT_PROVIDERS.config);
+			// The session runs on the runtime the registrations were copied into.
+			expect(stub.options[0].modelRuntime).toBe(childRuntime);
 		});
 	});
 

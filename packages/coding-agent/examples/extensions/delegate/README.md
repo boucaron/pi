@@ -48,6 +48,11 @@ down until depth 3 answers `Depth limit reached (3)`.
 - **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
   (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child
   with `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
+- **The child gets its own model runtime, with the parent's provider registrations copied in.** A child
+  session builds a fresh runtime that only knows the builtin providers, so a model on an
+  extension-registered provider (a custom provider, or `llama.cpp`) would fail with "No API key found".
+  The tool copies the parent's registered providers into the child's runtime; credentials still come from
+  the agent dir's `auth.json`, so the same keys apply.
 - **One child at a time.** The tool blocks until the child finishes; there is no parallel mode.
 - **Same cwd as the parent.** A child in another project would load that project's context files and
   extensions with the parent's privileges, which is why the PoC keeps one directory.
