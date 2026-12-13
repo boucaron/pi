@@ -1,4 +1,5 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
+import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { describe, expect, it } from "vitest";
 import type { ContextEditInput, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
 import type { BashExecutionMessage } from "../../src/core/messages.ts";
@@ -6,9 +7,11 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 import { buildContextBranchView, currentAttemptIds, targetGroupIds } from "../../src/extensions/context/items.ts";
 import { MAX_SEARCH_MATCHES } from "../../src/extensions/context/search.ts";
 import {
+	CONTEXT_TOOL_NAME,
 	type ContextPruningRule,
 	type ContextToolDetails,
 	type ContextToolParams,
+	contextSchema,
 	createContextToolDefinition,
 	MAX_LIST_ITEMS,
 	MAX_OMIT_TARGETS,
@@ -608,5 +611,149 @@ describe("context tool edits", () => {
 				content: "x".repeat(MAX_REPLACEMENT_CHARS + 1),
 			}),
 		).rejects.toThrow(new RegExp(`limit is ${MAX_REPLACEMENT_CHARS}`));
+	});
+});
+
+describe("context tool list", () => {
+	it("says the context is empty when the branch has no items", async () => {
+		const sessionManager = SessionManager.inMemory();
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain("The context is empty.");
+		expect(text).toContain("across 0 items");
+	});
+
+	it("reports a replaced item as replaced and keeps the entry's own preview", async () => {
+		const sessionManager = createSession();
+		const userId = buildContextBranchView(sessionManager).items[0].id;
+
+		await execute(sessionManager, { action: "replace", target: userId, content: "a shorter request" });
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain("[replaced]");
+		// The preview is the entry's own content, so what the model replaced does not reach the list.
+		expect(text).toContain("| run the tests\n");
+		expect(text).not.toContain("a shorter request");
+	});
+
+	it("marks an item with no content as empty", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage(""));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain("(empty)");
+	});
+
+	it("cuts a long preview to 160 characters and marks the cut", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("x".repeat(200)));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain(`${"x".repeat(160)}\u2026`);
+		expect(text).not.toContain("x".repeat(161));
+	});
+
+	it("filters by kind before paging, so offset counts items of that kind", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage({ role: "system", content: "be concise", timestamp: 4 });
+		sessionManager.appendMessage(bashExecutionMessage());
+		for (let index = 0; index < 12; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 3, offset: 2, kind: "user" });
+
+		expect(text).toContain("Showing items 3-5 of 12 items.");
+		expect(text).toContain("question 2");
+		// Paging before the filter would start at the system message and show question 0 instead.
+		expect(text).not.toContain("question 0");
+		expect(text).not.toContain("question 1");
+	});
+
+	it("pages a partial window at the end of the list", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < 12; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 5, offset: 10 });
+
+		expect(text).toContain("Showing items 11-12 of 12 items.");
+		expect(text).toContain("question 11");
+		expect(text).not.toContain("question 9");
+	});
+
+	it("caps the list and pages together", async () => {
+		const items = MAX_LIST_ITEMS + 5;
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < items; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: MAX_LIST_ITEMS + 8, offset: 30 });
+
+		expect(text).toContain(`A list prints at most ${MAX_LIST_ITEMS} items.`);
+		expect(text).toContain(`Showing items 31-${items} of ${items} items.`);
+		expect(text).toContain(`question ${items - 1}`);
+		expect(text).not.toContain("question 29");
+	});
+
+	it("lists a branch summary read-only and filters to it by kind", async () => {
+		const sessionManager = SessionManager.inMemory();
+		const userId = sessionManager.appendMessage(userMessage("run the tests"));
+		const summaryId = sessionManager.branchWithSummary(userId, "what this path covered");
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain(`${summaryId} branch_summary [read-only]`);
+		expect(text).toContain("what this path covered");
+
+		const filtered = await execute(sessionManager, { action: "list", size: 10, kind: "branch_summary" });
+
+		expect(filtered.text).toContain(`${summaryId} branch_summary [read-only]`);
+		expect(filtered.text).not.toContain("run the tests");
+	});
+
+	it("labels a successful tool result without an error marker", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("run the tests"));
+		sessionManager.appendMessage(assistantMessage("let me run them", [toolCall("call_1", "bash")]));
+		sessionManager.appendMessage(toolResultMessage("call_1", "all tests passed", false));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain("tool_result bash [projected]");
+		expect(text).toContain("all tests passed");
+		expect(text).not.toContain("(error)");
+	});
+});
+
+describe("context tool schema", () => {
+	// The agent loop validates arguments before execute(), which is why execute() checks no minimum itself.
+	it("rejects a size below one and a negative offset", () => {
+		const tool = { name: CONTEXT_TOOL_NAME, description: "the context tool", parameters: contextSchema };
+
+		expect(() =>
+			validateToolArguments(tool, {
+				type: "toolCall",
+				id: "call_1",
+				name: CONTEXT_TOOL_NAME,
+				arguments: { action: "list", size: 0 },
+			}),
+		).toThrow(/size/);
+		expect(() =>
+			validateToolArguments(tool, {
+				type: "toolCall",
+				id: "call_1",
+				name: CONTEXT_TOOL_NAME,
+				arguments: { action: "list", size: 5, offset: -1 },
+			}),
+		).toThrow(/offset/);
+
+		expect(
+			validateToolArguments(tool, {
+				type: "toolCall",
+				id: "call_1",
+				name: CONTEXT_TOOL_NAME,
+				arguments: { action: "list", size: 1 },
+			}),
+		).toMatchObject({ action: "list", size: 1 });
 	});
 });
