@@ -16,6 +16,7 @@ import {
 	createAgentSession,
 	DefaultResourceLoader,
 	type ExtensionAPI,
+	type ExtensionToolContext,
 	getAgentDir,
 	ModelRuntime,
 	SessionManager,
@@ -69,6 +70,83 @@ function partialText(partialResult: unknown): string {
 			.join("");
 	}
 	return typeof record.output === "string" ? record.output : "";
+}
+
+/** One line of the child's activity: a thinking or reply fragment, or a tool call. */
+type ActivityEntry =
+	| { kind: "thinking"; text: string }
+	| { kind: "reply"; text: string }
+	| { kind: "call"; name: string; args: string; output?: string; done: boolean; failed: boolean; ms?: number };
+
+/** Cap on widget lines, so a long run cannot grow the panel without bound. */
+const MAX_ACTIVITY_LINES = 12;
+
+/** Last line of a text fragment, which is the part a one-line panel can show. */
+function lastLine(text: string): string {
+	const lines = text.trimEnd().split("\n");
+	return lines[lines.length - 1] ?? "";
+}
+
+/** One widget line for an entry, or undefined when there is nothing to show yet. Text is stored raw and shortened only here, so accumulation is not lost to the panel's width. */
+function activityLine(entry: ActivityEntry): string | undefined {
+	if (entry.kind === "thinking") return entry.text ? `~ thinking ${oneLine(lastLine(entry.text), 90)}` : undefined;
+	if (entry.kind === "reply") return entry.text ? `> reply ${oneLine(lastLine(entry.text), 90)}` : undefined;
+	const status = entry.done ? (entry.failed ? "x" : "v") : ".";
+	const tail = entry.output ? ` | ${oneLine(lastLine(entry.output), 60)}` : "";
+	const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
+	return `${status} ${entry.name} ${entry.args}${tail}${seconds}`;
+}
+
+/**
+ * The widget showing what the child is doing. A tool call keeps the line it started on, while thinking
+ * and reply move to the bottom when they change, so the panel ends with what the child is doing now.
+ */
+function createActivityView(ctx: ExtensionToolContext) {
+	const entries = new Map<string, ActivityEntry>();
+	let turns = 0;
+	const show = () => {
+		if (!ctx.hasUI) return;
+		const lines = [...entries.values()].map(activityLine);
+		const shown = lines.filter((line) => line !== undefined);
+		const withTurn = turns > 1 ? [`turn ${turns}`, ...shown] : shown;
+		ctx.ui.setWidget(WIDGET_KEY, withTurn.slice(-MAX_ACTIVITY_LINES));
+	};
+	const moveTo = (key: string, entry: ActivityEntry) => {
+		entries.delete(key);
+		entries.set(key, entry);
+		show();
+	};
+
+	return {
+		turn(): void {
+			turns += 1;
+			show();
+		},
+		thinking(delta: string): void {
+			const previous = entries.get("thinking");
+			const text = previous?.kind === "thinking" ? previous.text : "";
+			moveTo("thinking", { kind: "thinking", text: text + delta });
+		},
+		reply(text: string): void {
+			moveTo("reply", { kind: "reply", text });
+		},
+		call(id: string, name: string, args: string): void {
+			entries.set(id, { kind: "call", name, args: oneLine(args, 70), done: false, failed: false });
+			show();
+		},
+		output(id: string, output: string): void {
+			const entry = entries.get(id);
+			if (entry?.kind !== "call") return;
+			entries.set(id, { ...entry, output });
+			show();
+		},
+		done(id: string, output: string, failed: boolean, ms: number | undefined): void {
+			const entry = entries.get(id);
+			if (entry?.kind !== "call") return;
+			entries.set(id, { ...entry, output: output || entry.output, done: true, failed, ms });
+			show();
+		},
+	};
 }
 
 export default function (pi: ExtensionAPI) {
@@ -134,27 +212,24 @@ export default function (pi: ExtensionAPI) {
 				tools: ["+context"],
 			});
 
-			// Live view of the child in the parent TUI. A widget is display state, so none of this reaches
-			// the parent transcript; it is cleared when the run ends. Print mode has no editor, so the
-			// guard keeps headless runs untouched.
-			const activity = new Map<string, string>();
-			let childText = "";
-			const showActivity = () => {
-				if (!ctx.hasUI) return;
-				const lines = [...activity.values()];
-				if (childText) lines.push(`reply: ${childText}`);
-				ctx.ui.setWidget(WIDGET_KEY, lines);
-			};
-
+			// Live view of the child in the parent TUI: thinking, tool calls and reply in the order they
+			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
+			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
+			const view = createActivityView(ctx);
 			let partial = "";
 			const unsubscribe = child.subscribe((event) => {
 				switch (event.type) {
+					case "turn_start":
+						view.turn();
+						return;
 					case "message_update": {
+						if (event.assistantMessageEvent.type === "thinking_delta") {
+							view.thinking(event.assistantMessageEvent.delta);
+							return;
+						}
 						if (event.assistantMessageEvent.type !== "text_delta") return;
 						partial += event.assistantMessageEvent.delta;
-						const lines = partial.trimEnd().split("\n");
-						childText = oneLine(lines[lines.length - 1] ?? "", 100);
-						showActivity();
+						view.reply(partial);
 						onUpdate?.({
 							content: [{ type: "text", text: partial }],
 							details: { depth: childDepth, done: false },
@@ -162,26 +237,16 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					case "tool_execution_start":
-						activity.set(event.toolCallId, `> ${event.toolName} ${oneLine(argPreview(event.args), 90)}`);
-						showActivity();
+						view.call(event.toolCallId, event.toolName, argPreview(event.args));
 						return;
 					case "tool_execution_update": {
-						const start = activity.get(event.toolCallId);
-						if (start === undefined) return;
 						const output = partialText(event.partialResult);
-						const tail = output.trimEnd().split("\n").slice(-1)[0] ?? "";
-						activity.set(event.toolCallId, tail ? `${start} | ${oneLine(tail, 60)}` : start);
-						showActivity();
+						if (output) view.output(event.toolCallId, output);
 						return;
 					}
-					case "tool_execution_end": {
-						const start = activity.get(event.toolCallId);
-						if (start === undefined) return;
-						const seconds = event.durationMs === undefined ? "" : ` (${(event.durationMs / 1000).toFixed(1)}s)`;
-						activity.set(event.toolCallId, `${event.isError ? "x" : "v"} ${start.slice(2)}${seconds}`);
-						showActivity();
+					case "tool_execution_end":
+						view.done(event.toolCallId, partialText(event.result), event.isError, event.durationMs);
 						return;
-					}
 				}
 			});
 

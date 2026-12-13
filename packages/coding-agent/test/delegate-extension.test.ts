@@ -315,6 +315,75 @@ describe("delegate example extension", () => {
 			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
 		});
 
+		/** Widget snapshots, skipping the final clear (which passes undefined). */
+		function widgetLines(setWidget: ReturnType<typeof vi.fn>): string[][] {
+			return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
+		}
+
+		it("shows the child's thinking as it happens", async () => {
+			const setWidget = vi.fn();
+			stubChild({
+				text: "answer",
+				events: [
+					{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "let me look\n" } },
+					{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "at the src tree" } },
+				],
+			});
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			const shown = widgetLines(setWidget).at(-1) ?? [];
+			// Thinking accumulates; the widget shows its latest line, not the whole stream.
+			expect(shown).toContainEqual("~ thinking at the src tree");
+		});
+
+		it("marks a failed call, a turn count, and the result", async () => {
+			const setWidget = vi.fn();
+			stubChild({
+				text: "answer",
+				events: [
+					{ type: "turn_start" },
+					{ type: "turn_start" },
+					{
+						type: "tool_execution_start",
+						toolCallId: "call-1",
+						toolName: "bash",
+						args: { command: "false" },
+					},
+					{
+						type: "tool_execution_end",
+						toolCallId: "call-1",
+						toolName: "bash",
+						result: { content: [{ type: "text", text: "command failed" }] },
+						isError: true,
+						durationMs: 250,
+					},
+				],
+			});
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			const shown = widgetLines(setWidget).at(-1) ?? [];
+			expect(shown).toContainEqual("turn 2");
+			expect(
+				shown.some(
+					(line) => line.startsWith("x bash false") && line.includes("command failed") && line.endsWith("(0.3s)"),
+				),
+			).toBe(true);
+		});
+
 		it("leaves the widget alone when there is no UI", async () => {
 			const setWidget = vi.fn();
 			stubChild({ text: "answer", events: toolEvents("src/b.ts") });
