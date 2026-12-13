@@ -1,19 +1,37 @@
 /** The model-visible items of the active branch, with the edit state each one carries. */
 
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type AssistantMessage, contentText, type ToolCall } from "@earendil-works/pi-ai";
 import { estimateTokens } from "../../core/compaction/compaction.ts";
+import { bashExecutionToText } from "../../core/messages.ts";
 import {
+	type BranchSummaryEntry,
+	type CompactionEntry,
 	type ContextEditableEntry,
 	type ContextEditEntry,
+	type CustomMessageEntry,
 	isContextEditableEntry,
 	type ReadonlySessionManager,
+	type SessionEntry,
+	type SessionMessageEntry,
 } from "../../core/session-manager.ts";
 
 /** Preview text is collapsed to one line and cut here, so the list stays readable. */
 const PREVIEW_CHARS = 160;
 
-/** What a context item is in the session: a user, assistant, tool result, or custom message entry. */
-export type ContextItemKind = "user" | "assistant" | "tool_result" | "custom";
+/** The kinds a list item can be, and the values the `kind` filter accepts. */
+export const CONTEXT_ITEM_KINDS = [
+	"user",
+	"assistant",
+	"tool_result",
+	"custom",
+	"system",
+	"compaction",
+	"branch_summary",
+	"bash_execution",
+] as const;
+
+export type ContextItemKind = (typeof CONTEXT_ITEM_KINDS)[number];
 
 /** Whether an item reaches the model as it is, or an edit already changed it. */
 export type ContextItemState = "projected" | "omitted" | "replaced";
@@ -29,12 +47,32 @@ export interface ContextItem {
 	/** Estimated tokens the entry contributes to the projected context, zero when omitted. */
 	tokens: number;
 	preview: string;
+	/** Whether a context edit may change it: only user, assistant, tool-result, and custom entries. */
+	editable: boolean;
 	state: ContextItemState;
 }
 
-/** The branch as the `context` tool sees it: items, their entries, and the attempt groups between them. */
+/** An entry the list shows: one whose content reaches the model, whether an edit may change it or not. */
+export type ContextListEntry = SessionMessageEntry | CustomMessageEntry | CompactionEntry | BranchSummaryEntry;
+
+/**
+ * Whether an entry is listed: it puts content into the model's context, or it is a summary the model reads.
+ * State-only entries (usage, labels, session info, model and thinking changes, plain custom entries, and the
+ * edits themselves) are not listed: they accumulate one per event and would crowd out the items.
+ */
+export function isListEntry(entry: SessionEntry): entry is ContextListEntry {
+	return (
+		entry.type === "message" ||
+		entry.type === "custom_message" ||
+		entry.type === "compaction" ||
+		entry.type === "branch_summary"
+	);
+}
+
+/** The branch as the `context` tool sees it: items, the editable entries behind them, and the attempt groups. */
 export interface ContextBranchView {
 	items: readonly ContextItem[];
+	/** Only the entries an edit may target; the rest are listed read-only. */
 	entryById: Map<string, ContextEditableEntry>;
 	assistantIdByToolCallId: Map<string, string>;
 	resultIdsByAssistantId: Map<string, readonly string[]>;
@@ -57,8 +95,8 @@ export function buildContextBranchView(sessionManager: ReadonlySessionManager): 
 	};
 	for (const projected of projection.entries) {
 		const source = projected.sourceEntry;
-		if (!isContextEditableEntry(source)) continue;
-		view.entryById.set(source.id, source);
+		if (!isListEntry(source)) continue;
+		if (isContextEditableEntry(source)) view.entryById.set(source.id, source);
 		const tokens = projected.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 		items.push(contextItem(source, edits.get(source.id), tokens));
 		if (source.type === "message" && source.message.role === "assistant") {
@@ -112,12 +150,13 @@ function toolCallsOf(message: AssistantMessage): readonly ToolCall[] {
 	return message.content.filter((block): block is ToolCall => block.type === "toolCall");
 }
 
-function contextItem(source: ContextEditableEntry, edit: ContextEditEntry | undefined, tokens: number): ContextItem {
+function contextItem(source: ContextListEntry, edit: ContextEditEntry | undefined, tokens: number): ContextItem {
 	const item: ContextItem = {
 		id: source.id,
 		kind: kindOf(source),
 		tokens,
 		preview: previewOf(source),
+		editable: isContextEditableEntry(source),
 		state: stateOf(edit),
 	};
 	if (source.type === "message" && source.message.role === "toolResult") {
@@ -127,17 +166,44 @@ function contextItem(source: ContextEditableEntry, edit: ContextEditEntry | unde
 	return item;
 }
 
-/** A restore leaves the item projected: the model sees the original entry again. */
+/** A restore leaves the item projected: the model sees the original entry again. Entries no edit may change carry no edit, so they stay projected. */
 function stateOf(edit: ContextEditEntry | undefined): ContextItemState {
 	if (edit === undefined || edit.kind === "restore") return "projected";
 	return edit.kind === "omit" ? "omitted" : "replaced";
 }
 
-function kindOf(entry: ContextEditableEntry): ContextItemKind {
-	if (entry.type === "custom_message") return "custom";
-	const { role } = entry.message;
-	if (role === "assistant") return "assistant";
-	return role === "toolResult" ? "tool_result" : "user";
+function kindOf(entry: ContextListEntry): ContextItemKind {
+	switch (entry.type) {
+		case "custom_message":
+			return "custom";
+		case "compaction":
+			return "compaction";
+		case "branch_summary":
+			return "branch_summary";
+		case "message":
+			return messageKindOf(entry.message);
+	}
+}
+
+function messageKindOf(message: AgentMessage): ContextItemKind {
+	switch (message.role) {
+		case "user":
+			return "user";
+		case "assistant":
+			return "assistant";
+		case "toolResult":
+			return "tool_result";
+		case "system":
+			return "system";
+		case "custom":
+			return "custom";
+		case "bashExecution":
+			return "bash_execution";
+		case "branchSummary":
+			return "branch_summary";
+		case "compactionSummary":
+			return "compaction";
+	}
 }
 
 /** The entry's own content text: what the list preview shows and what search matches over. Tool-call arguments are not part of it. */
@@ -147,13 +213,37 @@ export function entryText(entry: ContextEditableEntry): string {
 }
 
 /** Preview from the entry's own content, so it stays readable after an edit replaced what the model sees. */
-function previewOf(entry: ContextEditableEntry): string {
-	if (entry.type === "custom_message") return preview(entryText(entry));
-	const { message } = entry;
-	if (message.role !== "assistant") return preview(entryText(entry));
-	const calls = toolCallsOf(message).map((call) => call.name);
-	const text = preview(entryText(entry));
-	return calls.length === 0 ? text : `${text} [calls: ${calls.join(", ")}]`.trim();
+function previewOf(entry: ContextListEntry): string {
+	switch (entry.type) {
+		case "custom_message":
+			return preview(contentText(entry.content));
+		case "compaction":
+			return preview(entry.summary);
+		case "branch_summary":
+			return preview(entry.summary);
+		case "message":
+			return previewOfMessage(entry.message);
+	}
+}
+
+function previewOfMessage(message: AgentMessage): string {
+	switch (message.role) {
+		case "assistant": {
+			const calls = toolCallsOf(message).map((call) => call.name);
+			const text = preview(contentText(message.content));
+			return calls.length === 0 ? text : `${text} [calls: ${calls.join(", ")}]`.trim();
+		}
+		case "bashExecution":
+			return preview(bashExecutionToText(message));
+		case "branchSummary":
+		case "compactionSummary":
+			return preview(message.summary);
+		case "custom":
+		case "system":
+		case "toolResult":
+		case "user":
+			return preview(contentText(message.content));
+	}
 }
 
 function preview(text: string): string {

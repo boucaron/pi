@@ -1,6 +1,7 @@
 import type { AssistantMessage, ToolCall, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import type { ContextEditInput, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
+import type { BashExecutionMessage } from "../../src/core/messages.ts";
 import { SessionManager } from "../../src/core/session-manager.ts";
 import { buildContextBranchView, currentAttemptIds, targetGroupIds } from "../../src/extensions/context/items.ts";
 import { MAX_SEARCH_MATCHES } from "../../src/extensions/context/search.ts";
@@ -55,6 +56,30 @@ function toolResultMessage(toolCallId: string, text: string, isError: boolean): 
 		isError,
 		timestamp: 3,
 	};
+}
+
+function bashExecutionMessage(command = "ls", output = "a.ts b.ts"): BashExecutionMessage {
+	return {
+		role: "bashExecution",
+		command,
+		output,
+		exitCode: 0,
+		cancelled: false,
+		truncated: false,
+		timestamp: 4,
+	};
+}
+
+/** A session with a compaction (keeping every earlier entry), a system message, and a bash execution after it. */
+function createSessionWithReadOnlyEntries(): { sessionManager: SessionManager; compactionId: string } {
+	const sessionManager = SessionManager.inMemory();
+	const userId = sessionManager.appendMessage(userMessage("run the tests"));
+	sessionManager.appendMessage(assistantMessage("let me run them", [toolCall("call_1", "bash")]));
+	sessionManager.appendMessage(toolResultMessage("call_1", "command not found", true));
+	const compactionId = sessionManager.appendCompaction("summary of earlier work", userId, 100);
+	sessionManager.appendMessage({ role: "system", content: "be concise", timestamp: 4 });
+	sessionManager.appendMessage(bashExecutionMessage());
+	return { sessionManager, compactionId };
 }
 
 /** A session with one finished attempt: a user request, an assistant call, and its failed result. */
@@ -137,6 +162,33 @@ describe("context items", () => {
 		expect(currentAttemptIds(view, "call_current")).toEqual([view.items[1].id]);
 		expect(currentAttemptIds(view, "call_unknown")).toEqual([]);
 	});
+
+	it("lists every context entry kind and marks non-editable entries read-only", () => {
+		const sessionManager = SessionManager.inMemory();
+		const userId = sessionManager.appendMessage(userMessage("run the tests"));
+		sessionManager.appendMessage(assistantMessage("let me run them", [toolCall("call_1", "bash")]));
+		sessionManager.appendMessage(toolResultMessage("call_1", "command not found", true));
+		sessionManager.appendCustomMessageEntry("note", "a note", true);
+		const compactionId = sessionManager.appendCompaction("earlier work", userId, 100);
+		sessionManager.appendMessage({ role: "system", content: "be concise", timestamp: 4 });
+		sessionManager.appendMessage(bashExecutionMessage());
+
+		const view = buildContextBranchView(sessionManager);
+
+		expect(view.items.map((item) => item.kind)).toEqual([
+			"compaction",
+			"user",
+			"assistant",
+			"tool_result",
+			"custom",
+			"system",
+			"bash_execution",
+		]);
+		expect(view.items.map((item) => item.editable)).toEqual([false, true, true, true, true, false, false]);
+		expect(view.items.find((item) => item.id === compactionId)?.state).toBe("projected");
+		// entryById holds only the entries an edit may target.
+		expect([...view.entryById.keys()]).toEqual(view.items.filter((item) => item.editable).map((item) => item.id));
+	});
 });
 
 describe("context tool edits", () => {
@@ -181,6 +233,57 @@ describe("context tool edits", () => {
 		expect(text).toContain("Showing the first 5 of 12 items.");
 		// Total line, item header, five item lines, the notice.
 		expect(text.split("\n").length).toBe(8);
+	});
+
+	it("pages past the items already listed with offset", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < 12; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 5, offset: 7 });
+
+		expect(text).toContain("Showing items 8-12 of 12 items.");
+		expect(text).toContain("question 7");
+		expect(text).not.toContain("question 6");
+	});
+
+	it("says when the offset is past the end of the list", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < 12; index++) sessionManager.appendMessage(userMessage(`question ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "list", size: 5, offset: 20 });
+
+		expect(text).toContain("Offset 20 is past the end; the list has 12 items.");
+	});
+
+	it("filters the list to one kind", async () => {
+		const sessionManager = createSession();
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10, kind: "tool_result" });
+
+		expect(text).toContain("tool_result bash (error) [projected]");
+		expect(text).not.toContain("run the tests");
+		expect(text).not.toContain("[calls: bash]");
+	});
+
+	it("says when the kind filter matches nothing", async () => {
+		const sessionManager = createSession();
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10, kind: "compaction" });
+
+		expect(text).toContain("No items of kind compaction.");
+		expect(text).not.toContain("The context is empty.");
+	});
+
+	it("lists every context entry and marks non-editable ones read-only", async () => {
+		const { sessionManager } = createSessionWithReadOnlyEntries();
+
+		const { text } = await execute(sessionManager, { action: "list", size: 10 });
+
+		expect(text).toContain("compaction [read-only]");
+		expect(text).toContain("system [read-only]");
+		expect(text).toContain("bash_execution [read-only]");
+		expect(text).toContain("user [projected]");
+		expect(text).toContain("tool_result bash (error) [projected]");
 	});
 
 	it("caps the list below a size above the cap and says so", async () => {
@@ -428,6 +531,14 @@ describe("context tool edits", () => {
 
 		await expect(execute(sessionManager, { action: "omit", targets: ["deadbeef"] })).rejects.toThrow(
 			/Unknown entry ids: deadbeef/,
+		);
+	});
+
+	it("refuses to edit entries that are not editable", async () => {
+		const { sessionManager, compactionId } = createSessionWithReadOnlyEntries();
+
+		await expect(execute(sessionManager, { action: "omit", targets: [compactionId] })).rejects.toThrow(
+			/are not editable/,
 		);
 	});
 
