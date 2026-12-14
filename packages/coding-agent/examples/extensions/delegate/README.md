@@ -34,6 +34,11 @@ steps do not, and the child gets one focused instruction instead of the parent's
   it is writing. A second round adds a `turn 2` header. The panel keeps the last 12 lines. None of this
   enters the parent session — the widget is display state and is cleared when the child finishes.
   With `hasUI: false` (print mode) the widget is skipped entirely.
+- **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
+  runs, so the depth is visible before the depth guard ever fires. The parent draws every level, including
+  nested ones: the child is headless and its own extension has no UI to draw with, so the parent watches
+  the child's `delegate` call in the event stream it subscribes to and labels it one deeper. It is cleared
+  when the run finishes; a failed run keeps it, next to the error.
 - **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the
   child shares the parent's event loop, so cancel asks it to stop.
 
