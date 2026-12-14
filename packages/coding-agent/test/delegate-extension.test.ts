@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
 import type {
@@ -313,7 +313,10 @@ describe("delegate example extension", () => {
 			expect(options.cwd).toBe("/tmp");
 			expect(options.model).toEqual({ provider: "faux", id: "faux-model" });
 			expect(options.thinkingLevel).toBe("high");
-			expect(options.tools).toEqual(["+context"]);
+			// The child requests no tool names: built-in extensions are unavailable to it, so activating a
+			// builtin by name would name a tool the child cannot register. Its loadout is whatever the
+			// discovered extensions provide.
+			expect(options.tools).toBeUndefined();
 		});
 
 		it("leaves the child session alive after the call", async () => {
@@ -337,6 +340,26 @@ describe("delegate example extension", () => {
 			expect(childRuntime.registerProvider).toHaveBeenCalledWith(PARENT_PROVIDERS.configId, PARENT_PROVIDERS.config);
 			// The session runs on the runtime the registrations were copied into.
 			expect(stub.options[0].modelRuntime).toBe(childRuntime);
+		});
+
+		it("reloads the child's resource loader before creating the session", async () => {
+			const stub = stubChild({ text: "answer" });
+			// mockResolvedValue keeps the real reload, which reads settings and context files, out of the test.
+			const reload = vi.spyOn(DefaultResourceLoader.prototype, "reload").mockResolvedValue(undefined);
+			let reloadOrder = 0;
+
+			try {
+				await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+				expect(reload).toHaveBeenCalledTimes(1);
+				reloadOrder = reload.mock.invocationCallOrder[0];
+			} finally {
+				reload.mockRestore();
+			}
+
+			expect(stub.options[0].resourceLoader).toBeInstanceOf(DefaultResourceLoader);
+			// A fresh loader reports no extensions until it is reloaded, so the order is the guarantee:
+			// reloading after the session is created leaves the child without any extension tool.
+			expect(reloadOrder).toBeLessThan(mocks.createAgentSession.mock.invocationCallOrder[0]);
 		});
 	});
 

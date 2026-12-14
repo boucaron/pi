@@ -74,9 +74,12 @@ Without that install the guard is never reached by prompting — it is covered o
 
 ## Notes and limits
 
-- **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
-  (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child
-  with `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
+- **Compaction is on at every level; built-in extensions are not.** Compaction is core session behaviour
+  (gated only by the `compaction.enabled` setting), so it applies to the child too. Built-in extensions
+  come from `extensionFactories`, which only the CLI supplies, so a child sees the extensions it discovers
+  — installed packages and project extensions — and not the parent's built-ins. The child's tool set
+  therefore follows what the running pi discovers, not the parent's loadout. A builtin such as `context`,
+  which only some pi builds ship, is absent from the child even when the parent has it.
 - **The child gets its own model runtime, with the parent's provider registrations copied in.** A child
   session builds a fresh runtime that only knows the builtin providers, so a model on an
   extension-registered provider (a custom provider, or `llama.cpp`) would fail with "No API key found".
@@ -86,7 +89,7 @@ Without that install the guard is never reached by prompting — it is covered o
 - **Same cwd as the parent.** A child in another project would load that project's context files and
   extensions with the parent's privileges, which is why the PoC keeps one directory.
 - **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
-  model's job via the `context` tool, not something this example does automatically. `expectation`
+  model's job in the parent session, not something this example does automatically. `expectation`
   steers what comes back, not how much of it: a child asked for two sentences can write ten.
 - **Child usage is not reported.** Token spend inside the child does not reach the parent's totals.
 - **The child session stays alive.** The manager is in-memory, so nothing is written to disk, but the
