@@ -6,7 +6,7 @@ Why they are left alone: `packages/coding-agent/CHANGELOG.md` took 482 upstream 
 
 Every entry names the package it belongs to, and links are written from this file's location, so `packages/coding-agent/docs/cli.md` rather than `docs/cli.md`.
 
-Same subsections as upstream: `### Breaking Changes` (API changes requiring migration), `### Added`, `### Changed`, `### Fixed`, `### Removed`, under `## [Unreleased]`.
+Same subsections as upstream: `### Breaking Changes` (API changes requiring migration), `### Added`, `### Changed`, `### Fixed`, `### Removed`, under `## [Unreleased]`. Record the change on the branch that carries it: this file is not upstream's, so there is no `main` restriction. Released version sections are immutable.
 
 ## [Unreleased]
 

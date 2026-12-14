@@ -138,18 +138,15 @@ For testing pi's interactive mode, load and follow [.pi/skills/interactive-testi
 
 ## Changelog
 
-Location: `PSI-CHANGELOG.md` at the repo root. One file for the whole fork, every entry naming the package it changes.
-
-Never edit `packages/*/CHANGELOG.md`. Those files stay byte-identical to upstream `origin/main`: `packages/coding-agent/CHANGELOG.md` took 482 upstream commits in 90 days and `packages/chord/CHANGELOG.md` 321, so an entry added there conflicts on every pull. Upstream's release history is not ours to track.
+Location: `PSI-CHANGELOG.md` at the repo root; never edit `packages/*/CHANGELOG.md`. The entry rules are in that file.
 
 Sections under `## [Unreleased]`: `### Breaking Changes` (API changes requiring migration), `### Added`, `### Changed`, `### Fixed`, `### Removed`.
 
 Rules:
 
 - All new entries go under `## [Unreleased]`. Read the full section first and append to existing subsections; never duplicate them.
-- Prefix each entry with its package (`coding-agent:`, `chord:`). Links are written from the repo root, so `packages/coding-agent/docs/cli.md`, not `docs/cli.md`.
-- Released version sections (e.g. `## [1.10.0]`) are immutable; never modify them.
-- Record the change on the branch that carries it. There is no main-branch restriction: this file is not upstream's.
+- Released version sections (e.g. `## [0.12.2]`) are immutable; never modify them.
+- Record the change on the branch that carries it. This file is not upstream's, so there is no `main` restriction.
 
 Attribution:
 
