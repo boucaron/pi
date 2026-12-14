@@ -83,6 +83,7 @@ import { pruneThreshold } from "./compaction/prune-threshold.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
+import { createAppendContextEdit } from "./extensions/context-edit-action.ts";
 import {
 	type AgentActivityOutcome,
 	type BoundaryContextPreview,
@@ -3653,16 +3654,9 @@ export class AgentSession {
 						this._emit({ type: "entry_appended", entry });
 					}
 				},
-				// The agent state keeps the raw messages of the run in progress; the projection is rebuilt
-				// per request, so an edit takes effect on the next request without replacing that state.
-				appendContextEdit: (targetId, edit) => {
-					const entryId = this.sessionManager.appendContextEdit(targetId, edit);
-					const entry = this.sessionManager.getEntry(entryId);
-					if (entry) {
-						this._emit({ type: "entry_appended", entry });
-					}
-					return entryId;
-				},
+				appendContextEdit: createAppendContextEdit(this.sessionManager, (entry) =>
+					this._emit({ type: "entry_appended", entry }),
+				),
 				appendUsage: ({ kind, provider, model, usage, note }) => {
 					const entry = this.sessionManager.appendUsage(kind, provider, model, usage, note);
 					this._emit({ type: "entry_appended", entry });
