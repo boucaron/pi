@@ -38,6 +38,7 @@ import {
 	createCompactionSummaryMessage,
 	createCustomMessage,
 } from "./messages.ts";
+import { migrateV3ToV4 } from "./session-migration-v4.ts";
 export const CURRENT_SESSION_VERSION = 4;
 
 export interface SessionHeader {
@@ -364,35 +365,6 @@ function migrateV2ToV3(entries: FileEntry[]): void {
 			const msgEntry = entry as SessionMessageEntry;
 			if (msgEntry.message && (msgEntry.message as { role: string }).role === "hookMessage") {
 				(msgEntry.message as { role: string }).role = "custom";
-			}
-		}
-	}
-}
-
-/** A context edit as files older than v4 store it: `replacement` carries the edit, and `kind` is what the migration adds. */
-interface StoredContextEdit {
-	type: "context_edit";
-	targetId: string;
-	replacement?: { content: ContextEditableContent } | null;
-	kind?: "omit" | "replace";
-}
-
-/** Migrate v3 → v4: name the kind of every stored context edit. Mutates in place. */
-function migrateV3ToV4(entries: FileEntry[]): void {
-	for (const entry of entries) {
-		if (entry.type === "session") {
-			entry.version = 4;
-			continue;
-		}
-
-		if (entry.type === "context_edit") {
-			// Only files older than v4 reach here, so every edit still carries `replacement` and no `kind`.
-			const stored = entry as unknown as StoredContextEdit;
-			if (stored.replacement === null) {
-				delete stored.replacement;
-				stored.kind = "omit";
-			} else {
-				stored.kind = "replace";
 			}
 		}
 	}

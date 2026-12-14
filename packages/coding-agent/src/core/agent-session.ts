@@ -72,7 +72,6 @@ import {
 	calculateContextTokens,
 	collectEntriesForBranchSummary,
 	compact,
-	compactionThreshold,
 	estimateContextTokens,
 	estimateProjectedContextTokens,
 	estimateTokens,
@@ -80,6 +79,7 @@ import {
 	prepareCompaction,
 	shouldCompact,
 } from "./compaction/index.ts";
+import { pruneThreshold } from "./compaction/prune-threshold.ts";
 import { DEFAULT_THINKING_LEVEL, THINKING_LEVEL_OPTIONS } from "./defaults.ts";
 import { exportSessionToHtml, type ToolHtmlRenderer } from "./export-html/index.ts";
 import { createToolHtmlRenderer } from "./export-html/tool-renderer.ts";
@@ -4492,11 +4492,7 @@ export class AgentSession {
 		const contextWindow = model.contextWindow ?? 0;
 		if (contextWindow <= 0) return undefined;
 
-		// A threshold of zero or less means compaction fires on any content, so there is no
-		// distance to it for a prune rule to aim at.
-		const settings = this.settingsManager.getCompactionSettings(model);
-		const threshold = compactionThreshold(contextWindow, settings);
-		const compactionThresholdValue = settings.enabled && threshold > 0 ? threshold : null;
+		const compactionThresholdValue = pruneThreshold(contextWindow, this.settingsManager.getCompactionSettings(model));
 
 		// After compaction, the last assistant usage reflects pre-compaction context size.
 		// We can only trust usage from an assistant that responded after the latest compaction.
