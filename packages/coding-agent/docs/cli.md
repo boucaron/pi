@@ -152,13 +152,12 @@ The MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `re
 | `find` | Find paths using glob patterns |
 | `ls` | List directory contents |
 
-Built-in extensions add three more tools. They are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
+Built-in extensions add two more tools. They are off by default; the MCP extension turns them on when an MCP server needs them (see [MCP](mcp.md#control-tool-exposure)). To enable them yourself, name them in `--tools` or `defaultTools`.
 
 | Built-in extension | Purpose |
 |---|---|
 | `codemode` | Run JavaScript that calls the other tools, for example in parallel with `Promise.allSettled`; only the script's output reaches the model |
 | `tool_search` | Search tools that are not declared to the model (`codemode` and `deferred` exposure, such as MCP tools) and declare the matches for the next call |
-| `context` | Report or edit the size and items of the context the model sees: list them, omit items it no longer needs, replace one item's content with a shorter version, or restore omitted items |
 
 ### Enable codemode
 
@@ -185,12 +184,6 @@ Scripts run in a QuickJS sandbox and reach the other tools through `tools.<name>
 ### Tool search
 
 `tool_search` is off by default; enable it with `"defaultTools": ["+tool_search"]` or `--tools`. It uses the same ranking as `searchTools()` over tools that are not declared yet and declares the matches for the next model call. Loaded tools are recorded in the session like other tool changes, so they stay declared on that branch.
-
-### Context editing
-
-`context` is off by default; enable it with `"defaultTools": ["+context"]` or `--tools`. Its actions edit the items the model sees: `size` prints only the one line giving the tokens the whole context costs against the model's window, `list` takes a required `size` — the most items it prints, capped at 32 — plus optional `offset` to page past the items already listed and optional `kind` to print only one kind; it lists every context item, including compaction summaries, system messages, bash executions, and branch summaries, with their entry ids and that same line, marks the items no edit may change read-only, and hides omitted items (which cost no context) unless `includeOmitted` is true, `omit` drops items from later requests (at most 128 targets per call), `replace` gives one item shorter content, `restore` brings omitted items back (at most 32 targets per call), and `search` looks for a query (literal, case-insensitive) in the text of any editable item on the active branch — including omitted ones — returning up to 10 matches with a short window around each. Omitting an assistant message also omits its tool results, so a request stays valid; restoring one brings the attempt back. Restoring adds tokens back and cannot recover anything a compaction summarized away. The edits are append-only `context_edit` entries (see [ContextEditEntry](session-format.md#contexteditentry)): the session keeps every original entry and the UI timeline is unchanged.
-
-When the context grows large, the `list` output gains a prune nudge: by default once tokens reach 75% of the compaction threshold, tunable with the `contextPruning` setting (a fixed `contextPruning.tokens` budget instead of the fraction, or `contextPruning.enabled: false` to silence it; see [Settings](settings.md)).
 
 <a id="resource-options"></a>
 
