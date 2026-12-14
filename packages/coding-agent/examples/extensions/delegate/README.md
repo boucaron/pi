@@ -3,6 +3,11 @@
 Hand a task to a child session that runs inside the parent's own process — no fork, no child OS
 process — and return the child's final text to the parent transcript.
 
+Work done in the parent stays in the parent's window and is re-sent on every following turn, so a long
+task inflates the window and the original goal loses its share of it. Delegating moves that work into a
+child whose transcript is thrown away: the answer comes back to the parent, the tool calls and intermediate
+steps do not, and the child gets one focused instruction instead of the parent's unfinished business.
+
 ## What it shows
 
 - **In-process child session**: `SessionManager.inMemory(cwd)` + `createAgentSession()` builds a
