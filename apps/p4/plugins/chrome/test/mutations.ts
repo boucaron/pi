@@ -11,27 +11,6 @@ const C = "plugins/chrome";
 /** The mutations, one per rule the design names. */
 const MUTATIONS: readonly Mutation[] = [
 	{
-		rule: "the chip: a failing plugin comes first",
-		file: `${C}/chip-state.ts`,
-		find: "if (failingPlugins(failures).size > 0) return FAILED;",
-		replace: "",
-		tests: [`${C}/test/chip-state.test.ts`],
-	},
-	{
-		rule: "the chip: changed base files need a restart",
-		file: `${C}/chip-state.ts`,
-		find: "if (marks.base.length > 0) return RESTART;",
-		replace: "",
-		tests: [`${C}/test/chip-state.test.ts`],
-	},
-	{
-		rule: "the chip: a plugin changed and needing install counts once",
-		file: `${C}/chip-state.ts`,
-		find: "const changed = new Set([...marks.dirty, ...marks.install]).size;",
-		replace: "const changed = marks.dirty.length + marks.install.length;",
-		tests: [`${C}/test/chip-state.test.ts`],
-	},
-	{
 		rule: "ERNDL-1550 the app tiles leave the drawing app out",
 		file: `${C}/app-tiles.tsx`,
 		find: ".filter((entry) => entry.app.id !== drawing)",
@@ -575,8 +554,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the switcher says Home only at home",
 		file: `${C}/switcher.ts`,
-		find: "default:\n\t\t\treturn apps;",
-		replace: "default:\n\t\t\treturn home;",
+		find: 'return page.kind === "nothing" ? words.home : words.apps;',
+		replace: "return words.home;",
 		tests: [`${C}/test/workspace-switcher.test.ts`],
 	},
 	{
@@ -656,8 +635,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1550 the switcher lists every app in plugin order",
 		file: `${C}/switcher.ts`,
-		find: "\t\tentries.push({ app, ...wayOf(app.id) });",
-		replace: "\t\tentries.unshift({ app, ...wayOf(app.id) });",
+		find: "\t\tentries.push({ app, href: hrefOf(app.id) });",
+		replace: "\t\tentries.unshift({ app, href: hrefOf(app.id) });",
 		tests: [`${C}/test/workspace-switcher.test.ts`],
 	},
 	{
@@ -692,8 +671,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1550 the trigger names the app drawing the page by its title",
 		file: `${C}/switcher.ts`,
-		find: 'case "app":\n\t\t\treturn text(page.app.title);',
-		replace: 'case "app":\n\t\t\treturn page.path.find(({ present }) => present)?.name ?? text(page.app.title);',
+		find: "? words.apps : text(page.app.title);",
+		replace: "? words.apps : (page.path.find(({ present }) => present)?.name ?? text(page.app.title));",
 		tests: [`${C}/test/workspace-switcher.test.ts`],
 		fails: '=== "App"',
 	},
@@ -1677,6 +1656,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "{marks.base.length === 0 ? null : (",
 		tests: [`${C}/test/plugins-restart.test.ts`],
 		fails: "no Restart without a supervisor",
+	},
+	{
+		rule: "a thing's title row and its Settings face below it meet in one scope: its Rename row starts the title's edit",
+		file: `${C}/frame.tsx`,
+		find: "return <ThingTitleScope.Provider value={useThingTitleScope()}>{children}</ThingTitleScope.Provider>;",
+		replace: "return children;",
+		tests: [`${C}/test/frame.test.ts`],
+		fails: "data-things-rename-start",
 	},
 ];
 

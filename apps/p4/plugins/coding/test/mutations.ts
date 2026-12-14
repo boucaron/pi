@@ -116,7 +116,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a start sent before the place's Defaults have loaded waits for them, never refused",
 		file: `${C}/start-composer.tsx`,
-		find: 'held.kind === "loading" || !known || models === undefined',
+		find: 'held.kind === "loading" || nearest.kind === "loading" || models === undefined',
 		replace: 'held.kind === "loading"',
 		tests: [`${C}/test/start-composer.test.ts`],
 		fails: "a message sent before the place's Defaults have loaded waits for them",
@@ -199,9 +199,17 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the calls' count names the failed one",
 	},
 	{
+		rule: "a thing's Settings face in the app starts the edit of the Settings path's name from its Rename row",
+		file: `${C}/coding-app.tsx`,
+		find: "return <ThingTitleScope.Provider value={useThingTitleScope()}>{children}</ThingTitleScope.Provider>;",
+		replace: "return children;",
+		tests: APP,
+		fails: "data-things-rename-start",
+	},
+	{
 		rule: "a focused thing with no view shows its Settings face in the app",
 		file: `${C}/coding-app.tsx`,
-		find: '<Settings manage={CODING_MANAGE} target={target} titled="host" />',
+		find: '<Settings manage={codingManage(target)} target={target} titled="host" />',
 		replace: "null",
 		tests: APP,
 	},
@@ -272,7 +280,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the project's make form holds Make until the nearest readable defaults are known",
 		file: `${C}/project-make.tsx`,
-		find: '\t\t\t!known\n\t\t\t\t? { kind: "waiting" }',
+		find: '\t\t\tnearest.kind === "loading"\n\t\t\t\t? { kind: "waiting" }',
 		replace: '\t\t\tfalse\n\t\t\t\t? { kind: "waiting" }',
 		tests: [`${C}/test/project-make.test.ts`],
 	},
@@ -354,7 +362,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: 'else moveTo(latest.current, view, "replace");',
 		replace: "else show(latest.current, view);",
 		tests: AREA,
-		fails: "the next open",
+		fails: "a press that opens nothing: in place",
 	},
 	{
 		rule: "ERNDL-1734: a pending view's own piece moves go to the route, composing with its focus",

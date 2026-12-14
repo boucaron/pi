@@ -32,6 +32,28 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
   shows its source (a formula its TeX, code without colors, a diagram its source), and Elanor reports the error; the
   next use attempts the load again (`test/engines.test.ts` blocks each library's request in Chromium and checks that
   the next use imports it anew).
+- Code outside Markdown (a tool's step, a file's text): `CodeText { code, language }` (`/v1/web`) inside your `<pre>`
+  or `<code>`, which gives the font and the wrapping; `codeLanguage(name)` reads a file's language from its name. It
+  colors with the same Shiki (the engines' second face, `src/web/engines.ts`), plain until it and the grammar load, in
+  a language it doesn't color and after a failed load (reported, loaded again at the next use). Only the lines on
+  screen take spans: the lines go in blocks of 64 and a block is colored once it shows. Measured on a 1 MB TypeScript
+  file in Chromium: colored whole, 233k spans, 480 MB of DOM and every later layout 0.2 s (desktop) to 1.8 s (phone);
+  colored where it shows, 2k nodes and 33 MB, as plain text. The lines above a block shown still tokenize (a grammar
+  reads from the start), about 10 ms of each page task shared by all code, the grammar's state kept every block, so
+  jumping to the end of that file colors it 0.7 s later without blocking the page. A block scrolled away keeps none of
+  its colors, and one holding an end of the selection stays as drawn until the selection moves. Lines with colors you
+  gather yourself (a diff's two sides, `plugins/tools/diff-lines.tsx`): `useCodeColors(code, language, shown)` and
+  `CodeLines`.
+- **No plain frame:** code whose grammar is loaded colors its first block before the browser paints it. A view that
+  shows code calls `useWarmCodeColors()` as it mounts (the transcript does): at an idle moment it loads Shiki and
+  JavaScript's, TypeScript's and JSON's grammars, once per page (556 KB, 97 KB gzipped, measured), so a step opened
+  later colors on its first paint; code on a page not warmed yet paints plain first (measured: about 0.2 s).
+
+  ```tsx
+  <pre className={styles.text}>
+  	<CodeText code={text} language={codeLanguage(file.name)} />
+  </pre>
+  ```
 
 A kind's view gets `ThingViewProps<K, R, P>` (`{ workspace, thing, held, route }`): `held` is the thing as the person
 reads it, with the members the registration's `read` names. `thingPage` holds it, keys the view by its target (another
@@ -96,10 +118,12 @@ held.can.write?.add; // a tick's snapshot: its members and methods, undefined wi
 held.plain.more; // what no tick gives, for anyone let in
 ```
 
-- **One reference per object per page**, shared by every component of every plugin: `useHeld(Type, params, read)`,
-  `useHeldEach(Type, params[], read)` for a set that changes (one answer per params, the same array while every answer
-  is), and the things layer's `useThing`, `useWorkspace`, `useThingAs`, `usePerson` over it; each takes
-  `undefined` for "nothing yet" (no params, no id) and answers `loading` then.
+- **One reference per object per page**, shared by every component that holds it through the same contract:
+  `useHeld(Type, params, read)`, `useHeldEach(Type, params[], read)` for a set that changes (one answer per params,
+  the same array while every answer is), and the things layer's `useThing`, `useWorkspace`, `useThingAs`, `usePerson`
+  over it; each takes `undefined` for "nothing yet" (no params, no id) and answers `loading` then. The page keys a
+  reference by its contract, and each plugin bundles its own copy of a contract it imports: two plugins holding one
+  object share Chord's one synced object and one wire hold, but each copy has its own page snapshot (`heldA !== heldB`).
 - **`read` names the state members the component shows.** Its hold follows the followed ones (`listOf`,
   `whileFollowed`), so the first answer carries them, and `held.data` has each one's value whenever the hold is ready:
   no loading branch for them. A member `read` names that the reader's grant doesn't give makes the hold `unavailable`;
@@ -146,8 +170,10 @@ const agent = useSessionAgent(session, ["main"]); // the composer: its conversat
   server, worker and test code, and for one-shot page logic outside a component (a `MoveOption`'s offer,
   `docs/recipes/rc-team/move-board.ts`). `test/api-surface.test.ts` refuses it in every `.tsx` and `contract.web.ts`
   file under `src/` and `plugins/` (tests aside).
-- A reference no component uses lingers 30 s, at most 32 at once (`HELD_LINGER_MS`, `HELD_LINGER_CAP` in
-  `src/api/v1/web/held-store.ts`), still following: Back within that time sends nothing.
+- A reference no component uses lingers 30 s, still following: Back within that time sends nothing. At most 32
+  linger after each synchronous burst: one queued microtask releases the oldest still unused first, so a burst that
+  gives references back and takes them again (StrictMode's replayed mount) finds them (`HELD_LINGER_MS`,
+  `HELD_LINGER_CAP` in `src/api/v1/web/held-store.ts`).
 - A hold the host refuses (params its schema refuses, a contract it doesn't know) is reported once, never thrown: the
   hook answers `failed`, the list hooks `failed`.
 
@@ -163,8 +189,8 @@ linger 0.
 - **A thing's address names its view to open in one wave.** With `?view=<id>` (also on its arrival address) the page
   host holds that view's object, with its registered `read`, beside `Locate`; a bare `/t/<thing>` waits for `Locate` to
   pick the view, then holds it: two waves. A row that knows its view opens it with
-  `useLinks().open(target, { kind: "view", view })` (a place's Settings face and a thing's row sheet do it through
-  `useOpenThing`, `src/things/use-view-order.ts`).
+  `useLinks().open(target, { kind: "view", view })` (a thing's row sheet and `HereRows`' rows with `tap: "open"` do it
+  through `useOpenThing`, `src/things/use-view-order.ts`).
 - An app's persistent chrome (rail, header data) is held at the app's frame for its whole life, passed down by
   context; a drawer holding its own lists fetches again on an open after the linger let them go
   ([apps.md](apps.md)).
@@ -230,6 +256,16 @@ The rules (whole or paged, no caps, `more`): [plugins.md](plugins.md) §7. On th
   entry's key, so Back finds its ends; one that outlives navigation in an app names the app's screen
   (`useSelection(…, { workspace, screen: codingPlugin.id("app") })`). A kind's own `listOf` is a member its holder
   reads.
+- **Names of ids a page keeps in its own rows** (a backup's sessions, a sidebar's places it doesn't list): one
+  `useTargetNames({ workspaces, things })` over the rows' ids, never a `useWorkspace` or `useLocate` per row; pass each
+  row its name as text, so a rename draws that row alone. A new array each render is fine (the hook compares the ids
+  one by one). It holds chunks of up to 50 ids whose membership stays as ids come and go, and hands a changed chunk
+  over make-before-break, so no name blinks while a list loads more or loses a row (target §14, "Names by id").
+
+  ```tsx
+  const names = useTargetNames({ workspaces: rows.map((row) => row.session) });
+  <SessionLine name={names.workspaces.get(row.session)?.name} row={row} />; // undefined: loading, or not theirs to see
+  ```
 - **A row's `thing` is a plain `ThingId`:** a things list holds things of any kind, and `useThing` takes the kind's own
   id (`IdOf<typeof Kind>`), or `undefined`: narrow the row by its kind and hold it in the row's component.
 
@@ -418,7 +454,8 @@ manifest without them, and iOS fetches the touch icon on its own.
 - **Sheets**: `useSheet()` gives `open(id, { ended? })`, `close()`, `isOpen(id)` (ids per hook). `open` and `close`
   are one function each for the component's life; the object is new when this component's open sheets change (not
   another's), so a memo keyed on it reads `isOpen` again. Open sheets are one history entry at the same address; Back
-  closes the stack first. Render from `isOpen`:
+  closes the stack first; a control inside a pane that opens the first one carries `PANE_OPENS` ("Back and history"
+  below). Render from `isOpen`:
 
 ```tsx
 // plugins/chrome/corner-button.tsx, PhoneCorner (excerpt); AppsSheet draws in SheetFrame with onClose={() => sheet.close()}
@@ -446,8 +483,10 @@ const sheet = useSheet();
   its link row staying for a host that gives `null`.
 - Steps: opening or focusing a tab, switching view or app, the first sheet, a link or `open` to a target (its arrival
   address replaced in place by the full one: one step, Back one step). Replaced: closing a tab or pane,
-  `links.replace`, a press inside a pane focusing it (`PaneLayout`'s `onFocus` with `by: "press"`: the host replaces,
-  so a press that opens something is one step). No step:
+  `links.replace`, a press inside a pane focusing it (`PaneLayout`'s `onFocus` with `by: "press"`: the host
+  replaces). A control inside a pane that opens something (another view, a file, a conversation, a sheet) is a link or
+  carries `PANE_OPENS` (`/v1/web/layout`): a press on it focuses nothing and is that open alone, so Back returns to
+  what was shown; one left unmarked keeps the press's replace first, and Back skips the view shown before. No step:
   a navigation to the address shown (the entry renewed in place, a new screen; an open sheet closes instead). A
   replace that would repeat the entry below goes back to it (a press focusing a pane, a view closed), so Back always
   moves. The limit: the entry it replaced stays ahead, so one later Forward lands on the screen already shown (no two
@@ -535,6 +574,8 @@ navigate(path); // right, from inside the open sheet
 ```tsx
 const located = usePathRows({ kind: "workspace", workspace: session }); // wrong, in each row: a Locate per row
 <a href={links.href({ kind: "workspace", workspace: session })}>{name}</a>; // right: the arrival address, no read
+const hold = useWorkspace(session, ["info"]); // wrong, in each row: a Workspace per row for its name
+const names = useTargetNames({ workspaces: sessions }); // right: once, over the rows' ids
 ```
 
 **An address from an id.**

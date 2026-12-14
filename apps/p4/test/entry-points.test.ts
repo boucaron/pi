@@ -142,7 +142,11 @@ describe("the entry points", () => {
 			"Source",
 			"SourceKey",
 			"SystemEntry",
+			"TARGET_NAMES_CHUNK",
 			"TOKEN_PROTOCOL",
+			"TargetNames",
+			"TargetThing",
+			"TargetWorkspace",
 			"ThingId",
 			"ThingKindsView",
 			"ThingListRow",
@@ -392,7 +396,7 @@ describe("the entry points", () => {
 		const names = own(web, react);
 		// The icons: components named `<Name>Icon` (a hook such as `useKindIcon` is not one).
 		const isIcon = (name: string) => name.endsWith("Icon") && !name.startsWith("use");
-		assert.equal(names.filter(isIcon).length, 73);
+		assert.equal(names.filter(isIcon).length, 74);
 		assert.deepEqual(
 			names.filter((name) => !isIcon(name)),
 			[
@@ -403,6 +407,8 @@ describe("the entry points", () => {
 				"CheckRow",
 				"ChoiceList",
 				"ChoiceRow",
+				"CodeLines",
+				"CodeText",
 				"Components",
 				"ConfirmSheet",
 				"ConversationTranscript",
@@ -457,6 +463,7 @@ describe("the entry points", () => {
 				"WorkspaceTitle",
 				"appNamed",
 				"appView",
+				"codeLanguage",
 				"componentOf",
 				"createPortal",
 				"groupRows",
@@ -465,6 +472,7 @@ describe("the entry points", () => {
 				"homePath",
 				"interfaceHeading",
 				"interfaceViews",
+				"isConfiguration",
 				"kindGrouping",
 				"locatedThing",
 				"messageOf",
@@ -489,6 +497,7 @@ describe("the entry points", () => {
 				"useAllInviteLinks",
 				"useAllPeople",
 				"useArchived",
+				"useCodeColors",
 				"useComponent",
 				"useDialog",
 				"useDrawingApp",
@@ -531,12 +540,14 @@ describe("the entry points", () => {
 				"useScreenId",
 				"useSelection",
 				"useSheet",
+				"useTargetNames",
 				"useThing",
 				"useThingAs",
 				"useThingFaces",
 				"useThings",
 				"useViewChoices",
 				"useViewOrder",
+				"useWarmCodeColors",
 				"useWorkspace",
 				"useWorkspaceDrag",
 				"workspaceFaceOf",

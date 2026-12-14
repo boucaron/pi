@@ -31,6 +31,7 @@ import {
 	useAllInviteLinks,
 	useAllPeople,
 	useArchived,
+	useCodeColors,
 	useComponent,
 	useDialog,
 	useDrawingApp,
@@ -75,6 +76,7 @@ import {
 	useScreenId,
 	useSelection,
 	useSheet,
+	useTargetNames,
 	useThing,
 	useThingAs,
 	useThingFaces,
@@ -95,6 +97,7 @@ import {
 	useNearestDefaults,
 	useSessionAgent,
 } from "@earendil-works/p4/v1/web/sessions";
+import { useThingTitleScope } from "@earendil-works/p4/v1/web/things";
 import { useOpenConversation, useSessionSide } from "@earendil-works/p4/v1/web/transcript";
 import { memo, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { GaugeV2 } from "../thing-as-probe/crate/interface.ts";
@@ -183,6 +186,13 @@ const useNoValue = (): number | undefined => undefined;
 
 const FIRST = 0;
 
+/**
+ * The code `useCodeColors` reads, in a language Shiki doesn't color, and its lines shown: colors arriving while the
+ * bumps run are a change, not a new answer for nothing.
+ */
+const CODE = "export const a = 1;";
+const SHOWN = { from: 0, to: 64 } as const;
+
 /** What the workspace fixtures read. */
 const INFO = ["info"] as const;
 
@@ -201,6 +211,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useAllInviteLinks: () => useAllInviteLinks(),
 	useAllPeople: () => useAllPeople(),
 	useArchived: ({ w }) => useArchived(w),
+	useCodeColors: () => useCodeColors(CODE, "txt", SHOWN),
 	useComponent: () => useComponent(PageView),
 	useConversationLocation: ({ session }) => useConversationLocation(session, undefined),
 	useDialog: () => useDialog(onClose),
@@ -262,9 +273,12 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useSessionSide: () => useSessionSide(),
 	useSheet: () => useSheet(),
 	useStoredGrid: () => useStoredGrid("p4-test-hooks-probe.identity", GRID),
+	// A new array of the same ids each render: the same answer.
+	useTargetNames: ({ w, t }) => useTargetNames({ workspaces: [w], things: [t] }),
 	useThing: ({ w, t }) => useThing(BellKind, w, t as IdOf<typeof BellKind>, NO_READ),
 	useThingAs: ({ w, box }) => useThingAs(GaugeV2, w, box as IdOf<typeof GaugeV2>, NO_READ),
 	useThingFaces: () => useThingFaces(),
+	useThingTitleScope: () => useThingTitleScope(),
 	useThings: ({ w }) => useThings(w),
 	useViewChoices: ({ target }) => useViewChoices(target, "page"),
 	useViewOrder: ({ target }) => useViewOrder(target, { where: "page" }),

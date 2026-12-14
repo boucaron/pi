@@ -21,6 +21,7 @@ import {
 	useMessageText,
 	useRegistry,
 } from "@earendil-works/p4/v1/web";
+import { PANE_OPENS } from "@earendil-works/p4/v1/web/layout";
 import {
 	memo,
 	type ReactElement,
@@ -47,7 +48,7 @@ import {
 import type { LiveStore } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { type CallRef, type RunState, type Step, stepId } from "../rows.ts";
-import { useShownRun } from "../steps-shown.ts";
+import { useRunShown } from "../steps-shown.ts";
 import { type StreamingStep, streamingCallPart, streamingId, useStreamingSteps } from "../streaming-steps.ts";
 import { useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { WrittenIn } from "../written-in.tsx";
@@ -82,8 +83,9 @@ export function ActivityRow(props: {
 	const committedAt = useMemo(() => new Set(steps.map((step) => entryTime(entryOf(step)))), [steps]);
 	const streaming = useStreamingSteps(model.live, state !== "settled", props.after, committedAt);
 	// Whether this element saw its run going on: only then are its new steps and its end happening before the reader.
-	const watched = useRef(false);
-	if (going) watched.current = true;
+	// State set during render, React's way (a ref written here would keep what a dropped render saw).
+	const [watched, setWatched] = useState(false);
+	if (going && !watched) setWatched(true);
 	const root = useRef<HTMLDivElement>(null);
 	useEffect(
 		() => (answeredAt === undefined || root.current === null ? undefined : shown.watch(root.current, answeredAt)),
@@ -137,8 +139,7 @@ export function ActivityRow(props: {
 	const lastStreaming = streaming.at(-1);
 	const newest =
 		lastStreaming !== undefined ? streamingId(lastStreaming) : last === undefined ? undefined : stepId(last);
-	const [showing] = useShownRun(session);
-	const open = run !== undefined && showing?.conversation === conversation && showing.run === run;
+	const open = useRunShown(session, conversation, run);
 	// A line before any step has nothing to show.
 	const press =
 		side === undefined || run === undefined
@@ -151,14 +152,20 @@ export function ActivityRow(props: {
 						...(value === undefined || value === newest || value === "done" ? {} : { step: value }),
 					});
 	return (
-		<Ticker.Root ref={root} active={going} live={watched.current}>
+		<Ticker.Root ref={root} active={going} live={watched}>
 			<Ticker.Line
 				data-transcript-activity=""
 				render={
 					press === undefined
 						? undefined
 						: (line, { value }) => (
-								<button {...line} type="button" aria-expanded={open} onClick={() => press(value)} />
+								<button
+									{...line}
+									{...PANE_OPENS}
+									type="button"
+									aria-expanded={open}
+									onClick={() => press(value)}
+								/>
 							)
 				}
 			>
