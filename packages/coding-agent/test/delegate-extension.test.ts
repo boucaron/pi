@@ -452,6 +452,44 @@ describe("delegate example extension", () => {
 			expect(setStatus.mock.calls.at(-1)).toEqual(["delegate", undefined]);
 		});
 
+		it("labels the grandchild while the child delegates again", async () => {
+			const setStatus = vi.fn();
+			stubChild({
+				text: "answer",
+				events: [
+					{
+						type: "tool_execution_start",
+						toolCallId: "inner",
+						toolName: "delegate",
+						args: { task: "count the Markdown files" },
+					},
+					{
+						type: "tool_execution_end",
+						toolCallId: "inner",
+						toolName: "delegate",
+						result: { content: [{ type: "text", text: "done" }] },
+						isError: false,
+						durationMs: 400,
+					},
+				],
+			});
+
+			await tool.execute(
+				"test",
+				{ task: "count the TypeScript files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			const labels = setStatus.mock.calls.map((call) => call[1]);
+			// The child is headless, so the parent draws the nested level from its own event stream: the
+			// grandchild's label replaces the child's while that call runs, and the child's label returns.
+			const nested = labels.indexOf("delegate: count the Markdown files (L2)");
+			expect(nested).toBeGreaterThan(0);
+			expect(labels[nested + 1]).toBe("delegate: count the TypeScript files (L1)");
+		});
+
 		/** Widget snapshots, skipping the final clear (which passes undefined). */
 		function widgetLines(setWidget: ReturnType<typeof vi.fn>): string[][] {
 			return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
