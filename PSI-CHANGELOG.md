@@ -1,0 +1,23 @@
+# PSI changelog
+
+What this fork changes on top of upstream pi. Upstream keeps its own `packages/*/CHANGELOG.md`; those files stay byte-identical to `origin/main`, and nothing in this repo edits them.
+
+Why they are left alone: `packages/coding-agent/CHANGELOG.md` took 482 upstream commits in 90 days, and `packages/chord/CHANGELOG.md` 321. Any entry added to those files conflicts on every pull, for no benefit — a fork tracks what it changed, not upstream's release history.
+
+Every entry names the package it belongs to, and links are written from this file's location, so `packages/coding-agent/docs/cli.md` rather than `docs/cli.md`.
+
+Same subsections as upstream: `### Breaking Changes` (API changes requiring migration), `### Added`, `### Changed`, `### Fixed`, `### Removed`, under `## [Unreleased]`.
+
+## [Unreleased]
+
+### Breaking Changes
+
+- coding-agent: `ExtensionActions` gains a required `appendContextEdit` member. Implementations of that interface (tests and custom harnesses that build one) must provide it
+- coding-agent: `ContextUsage` gains a required `compactionThreshold` member (the token count at which compaction triggers, or `null`). Producers of that object, including tests that fake `getContextUsage()`, must provide it
+- coding-agent: `context_edit` entries carry a `kind` (`"omit"`, `"replace"`, `"restore"`) instead of a `replacement` that is `null` for an omission. Sessions written by pi 0.87.0 to 1.8.0 migrate on load (session version 4). Code reading those entries, including exhaustive switches on `SessionEntry`, must handle the three shapes, and `SessionManager.appendContextEdit()` takes a `ContextEditInput`
+
+### Added
+
+- coding-agent: the built-in `context` tool, off by default: the model lists the items of its own context — bounded by a `size` the call names and capped at 32 items, paged with `offset`, narrowed to one kind with `kind`, and listing every context item, including compaction summaries, system messages, bash executions, and branch summaries as read-only, with omitted items hidden unless asked for — alongside one line giving what the whole context costs against the model's window, omits finished attempts and dead ends (at most 128 targets per call, 32 for a restore), replaces the content of large outputs, restores items it omitted, and searches item text, including of omitted items. Omitting an assistant message also omits its tool results. The edits are append-only `context_edit` entries, so the session, exports, and the UI timeline keep every original entry ([packages/coding-agent/docs/psi-context.md](packages/coding-agent/docs/psi-context.md))
+- coding-agent: the `contextPruning` setting: the `context` tool's `list` output gains a prune nudge once the context passes a fraction of the compaction threshold (`0.75` by default) or a fixed token budget, tunable with `contextPruning.enabled`, `contextPruning.fraction`, and `contextPruning.tokens` ([packages/coding-agent/docs/psi-context.md](packages/coding-agent/docs/psi-context.md))
+- coding-agent: `pi.appendContextEdit(targetId, edit)`, which omits (`{ kind: "omit" }`), replaces (`{ kind: "replace", content }`), or restores (`{ kind: "restore" }`) one earlier model-visible entry on the active branch and returns the edit's entry id ([packages/coding-agent/docs/psi-context.md](packages/coding-agent/docs/psi-context.md))
