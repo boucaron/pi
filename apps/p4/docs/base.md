@@ -20,6 +20,7 @@ Beside them: the **supervisor** (restarts a crashed background server, 1 s doubl
 | `src/` | What |
 | --- | --- |
 | `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `paths`, `restore`) |
+| `stall-watch.ts` | `p4 server`'s watch on its own event loop: a check 5 s late or more is logged |
 | `local-socket.ts`, `local-pipe.ts` | `server.sock`, `supervisor.sock`: each a lock and the command's channel; the short link a socket path too long is bound and connected through (`socketAddress`, `shortLink`); on Windows each a named pipe whose holder proves itself (`local-pipe.ts`) |
 | `files.ts` | a Pi's directories by kind (`PiDirs`: config, data, state, cache where the platform puts each, `piDirsOn`, or `--dir`'s one), private modes, `openPrivateStore`, `writePrivate`, the staged data a start takes (`takeStaged`) |
 | `server.ts`, `worker.ts` | the bootstraps: socket or session lock, store, host, plugins, the route, `ServerRuntime`, `WorkerRuntime` |
@@ -98,6 +99,11 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
 - **Failures:** one nobody awaits goes to `reportError` (stderr; `<state directory>/logs/server.log` for a background
   server).
   `storage_failed` closes the server, which exits non-zero; the supervisor starts it again.
+- **Stalls:** `p4 server` checks its event loop every second (`watchStalls`, `src/stall-watch.ts`) and logs "the event
+  loop was blocked for N s" when a check runs 5 s or more late (a long synchronous handler, a GC over a heap swapped
+  out on a loaded machine; measured on the monotonic clock). Its own heartbeat counts such a pause as no silence; the
+  peers of its links do not: its pages close their links past 30 s of it, its session workers past 5 minutes
+  (`SERVER_SILENCE_MS`, below). The log says why a page or a worker lost its link.
 - **A restart server code asks for** (`ServerRuntime.restart()`): the server closes and exits `RESTART_EXIT` (75); the
   supervisor starts it again at once, logged "the server restarts", no crash's wait. A foreground `p4 server` only
   stops: `ServerRuntime.supervised` says which (the server has its supervisor's IPC channel), and the owner's Restart on
@@ -133,10 +139,24 @@ contribute(host, controlPlugin.id("stop"), (self) => {
 - **`LocalRunner`** forks one process per session (`<data directory>/workers/<id>`), one operation at a time per
   session, and kills a start not ready in 60 s (`START_MS`, `plugins/runner/local-runner.ts`). A crash fails the session
   until `retry` or an apply; a stop suspends it until `retry`.
+- **A lost link** of a running worker (the server's heartbeat closed it: the worker stalled; or the worker's own:
+  the server stalled, and the worker closed and exited 0) is no crash: the worker gets 5 s to exit (`GRACE_MS`), and
+  its session's next start forks a new one (the route resolves a held session again once its link dropped; Durable
+  runs on what the old worker's close or crash left). A second lost link within a minute of that recovery
+  (`RECOVERY_MS`, measured on the monotonic clock: on a stalled server a timer runs late) fails the session, "lost its
+  link (closed by the server) again within 60 s of the last", so a worker that loses every link does not restart in a
+  loop (Chord's workers follow the same rule). A reload the loss interrupts is listed `failed` with that reason: the
+  next worker runs the new code, but the apply did not reach this one. A link lost before `ready` is a failed start; a
+  non-zero exit after the worker's own close is a crash. A loss the runner hears once it closes arms nothing.
 - **The worker** takes its session's `processLock` before it opens its store, so a successor waits for the previous
-  worker's exit. It says `locked`, `ready`, `reloaded` (control messages beside the link's frames on IPC,
-  `src/api/v1/shared/control.ts`). Stopping, it closes its host, then its store, and exits within 3 s (`FORCED_EXIT_MS`,
-  `src/worker.ts`).
+  worker's exit. Its heartbeat closes its link to the server only after 5 minutes of silence (`SERVER_SILENCE_MS`,
+  `src/worker.ts`), not Chord's 30 s: the link is IPC on the same machine, so a server that is gone is seen at once
+  (the channel's `disconnect`), and this close only fires on a server that lives but stalls, where leaving costs the
+  session a restart. The server's heartbeat still closes a stalled worker's link after 30 s. Its link's close by
+  either side stops it: it does not wait for the channel's `disconnect`, which Node holds back while a message it
+  began to read is not whole (a server that stalled half way through writing one). It says `locked`,
+  `ready`, `reloaded` (control messages beside the link's frames on IPC, `src/api/v1/shared/control.ts`). Stopping, it
+  closes its host, then its store, and exits within 3 s (`FORCED_EXIT_MS`, `src/worker.ts`).
 - **Idle:** the runner's worker facet calls `close` after `idleMs` (5 min, `IDLE_MS` in `src/server.ts`; 300 ms under
   `testServer`) with no references, calls, jobs or lingering objects and a `WorkerBusy` sum of 0. `end()` runs the
   `atEnd` steps, then closes; an ending worker takes no reload.
@@ -183,7 +203,7 @@ web surface, which tells no one when, so that first apply waits a full deadline 
 | `/v1/web` | web facets | Chord's React bindings, `PageRoot`, `PageConnection`, component tokens, `namedContext`, the route, the link base (`LinkBase`, `useLinkHref`), sheets, popups, icons, the things layer's page side (`thingPage`, `appView`, the view host, its row components and hooks) |
 | `/v1/<plugin>`, `/v1/<facet>/<plugin>` | any facet, as its facet allows | a built-in plugin's contract files (`plugins/<plugin>/contract.ts`, `contract.<facet>.ts`), bundled into each importer as a tracked copy: the harness's `thingHarness` and `thingTools` (`/v1/worker/harness`), the chrome's `useChrome`, the layout, the sessions plugin's kinds and hooks |
 | `/v1/testing` | a plugin's `test/` | `testPlugin`, `testServer`, `workerScripts`, `testHarness` (`held`, `respond`, `harness`, `ask`, `results`, `sections`, `reload`, `restart`, `close`), `openPage`, `Browser`, `testModelProvider` with `callAnswer` and `callsAnswer`, `person`, `owner`, `within`, `kindServer` with `refused`, `runTool`, `toolNames`, `thingsStore`, `pageWorld`, `Place` with `TEST_PLACES`, `pluginFacet` with `builtInPlugin` (its parts in `src/api/v1/testing/`) |
-| `/v1/testing/page` | a plugin's page tests (`*.test.tsx`), loaded first with `node --import` | `pageStandIns`, `standIn`, `standInRows` (its `StandInList`), `standInValue`, a `StandIn` of the test's own for any other contract; its register (`testing/page/dom.ts`): `.tsx` and CSS modules loaded as a plugin's build compiles them, jsdom's window and React's DevTools hook in place before React DOM loads (its parts in `src/api/v1/testing/page/`) |
+| `/v1/testing/page` | a plugin's page tests (`*.test.tsx`), loaded first with `node --import` | `pageStandIns`, `standIn`, `standInRows` (its `StandInList`), `standInValue`, a `StandIn` of the test's own for any other contract, `insertText` (text into an editor as an input method writes it), and on the page `PageStandIns.frames` (the frames the page sends, with a gate); its register (`testing/page/dom.ts`): `.tsx` and CSS modules loaded as a plugin's build compiles them, jsdom's window and React's DevTools hook in place before React DOM loads (its parts in `src/api/v1/testing/page/`) |
 
 - **Where its files live** (`src/api/v1/`): the six entry files (`index.ts`, `server.ts`, `worker.ts`, `web.ts`,
   `testing.ts`, `testing-page.ts`) at the top, each re-exporting from the folders, so `package.json`'s exports and every import path stay

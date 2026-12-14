@@ -6,23 +6,35 @@
 //   Enter or leaving it saves, Escape cancels), "<kind> · in <place>" or "<kind> · from <place>", and the kind's status
 //   line where it gives one (`thingPage`'s `Status`).
 // - From above: the lines over the part: "From Pi · read only here" with Override here for a shown one of an `override`
-//   kind, and its Hide switch for a Hide holder, any kind ("From Pi · Hide here"; a hidden one turns it back); then
-//   "Edit where it lives ›", opening its Settings face at its place (in the same app), where the reader may see it there.
+//   kind the reader's `makes` offers here, and its Hide switch for a Hide holder, any kind ("From Pi · Hide here"; a
+//   hidden one turns it back); then "Edit where it lives ›", opening its Settings face at its place (in the same app),
+//   where the reader may see it there.
 // - A fixed thing living here: the one 🔒 line saying why it can't be removed or moved, right under the head.
 // - The kind's Settings part (`ThingPart`), read only for a thing from above.
 // - Share (`ShareRows`), where the kind's face shows it: its parties, then Add people and Invite link for a Share
 //   holder, then its open invite links.
-// - Manage, for a thing living here and not fixed, each row where the host offers it, the kind's face allows it (Move,
-//   Delete) and the reader's ticks give it: Opens with (a kind with two views or more), Move…, Delete in the danger
-//   colour; no heading when none shows.
-// A row the reader isn't let in on (they manage it here: Move, Hide or Share) shows the head, Share and Manage only.
+// - Manage, for a thing living here and not fixed, each row where the reader's ticks give it: Rename (Rename's tick,
+//   let in, while a renamable title of the thing shows in the scope around the face: it starts that title's edit in
+//   place, the face's head or the host's `ThingTitle`; `title-scope.ts`), then where the host offers it and the kind's
+//   face allows it (Move, Delete): Opens with (a kind with two views or more), Move…, Delete in the danger colour; no
+//   heading when none shows.
+// A thing the reader isn't let in on (its row on a place's face opens this face too) shows the head, the 🔒 line of a
+// fixed one, and Share and Manage where they apply: nothing of its kind, never a "no access" mark.
 // Titled by its host (`titled: "host"`: the coding app's header names it with `ThingTitle`, the same title renamed in
-// place), the face has no head: the kind's status line alone comes first, after the way up.
+// place, in a `ThingTitleScope` around both), the face has no head: the kind's status line alone comes first, after
+// the way up. With its own head the face is the scope its head and its Rename row meet in.
 // The face shows at once, whole: hidden while its parts load (the kind's part and status line, each drawn by its own
 // plugin once its hold answers, and Share's list), at most `DRAW_WAIT_MS`, so it never arrives in stages.
 
-import { Button, Switch, Text } from "@earendil-works/elanor-react";
-import type { Context, ManagedRow, PathRow, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
+import { Button, ButtonLink, Switch, Text } from "@earendil-works/elanor-react";
+import {
+	type Context,
+	type ManagedRow,
+	mayMake,
+	type PathRow,
+	type ThingId,
+	type WorkspaceId,
+} from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	AddThing,
@@ -45,23 +57,24 @@ import {
 	useMessages,
 	useMessageText,
 	useNames,
-	usePeople,
 	useRegistry,
 	useThingFaces,
+	useWatch,
 	useWorkspace,
 	WorkspacePages,
 } from "@earendil-works/p4/v1/web";
-import { type RefObject, useContext, useLayoutEffect, useRef, useState } from "react";
-import { SettingsNavigation } from "./contract.web.ts";
+import { PANE_OPENS } from "@earendil-works/p4/v1/web/layout";
+import { type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SettingsNavigation, ThingTitleScope, useThingTitleScope } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { useShareTicks } from "./share-ticks.ts";
 import styles from "./thing-settings.module.css";
 import { Name } from "./thing-title.tsx";
+import { useRenameStart } from "./title-scope.ts";
 import { INFO } from "./workspace-info.ts";
 
 /** Thing `thing` as seen from `workspace`, its Manage rows those `manage` names (see the file's head). */
@@ -80,7 +93,7 @@ export function ThingSettings({
 	return <Face key={thing} manage={manage} thing={thing} titled={titled} workspace={workspace} />;
 }
 
-/** The face (see the file's head). */
+/** The face (see the file's head), once its row is located. */
 function Face({
 	workspace,
 	thing,
@@ -92,22 +105,41 @@ function Face({
 	readonly titled: "host" | undefined;
 	readonly manage: readonly SettingsManage[];
 }) {
-	const navigation = useContext(SettingsNavigation);
 	const located = useLocate({ workspace, thing });
-	const share = useShareTicks(workspace, thing);
-	const people = usePeople(workspace, { thing });
-	const pages = useRegistry(ThingPages);
-	const faces = useThingFaces();
-	const root = useRef<HTMLDivElement>(null);
-	const drawn = useDrawn(root, pages === undefined || people.kind === "loading");
 	if (located.kind !== "ready") return null;
 	const row = locatedThing(located);
 	if (row === undefined) return null;
-	const { path } = located;
+	return <FaceRows manage={manage} path={located.path} row={row} titled={titled} workspace={workspace} />;
+}
+
+/**
+ * The face of located `row`: mounted with its root, so its wait for its parts starts as it shows (see the file's head).
+ * Share shows for a reader let in on the thing, or one who may share it here (its row's `shares`).
+ */
+function FaceRows({
+	workspace,
+	row,
+	path,
+	titled,
+	manage,
+}: {
+	readonly workspace: WorkspaceId;
+	readonly row: ManagedRow;
+	readonly path: readonly PathRow[];
+	readonly titled: "host" | undefined;
+	readonly manage: readonly SettingsManage[];
+}) {
+	const navigation = useContext(SettingsNavigation);
+	const pages = useRegistry(ThingPages);
+	const faces = useThingFaces();
+	const root = useRef<HTMLDivElement>(null);
+	const drawn = useDrawn(root, pages === undefined);
+	const { thing } = row;
 	const here = row.from === null;
 	const page = pages?.get(row.kind)?.value;
 	const face = faces(row.kind);
-	return (
+	const scope = useThingTitleScope();
+	const rows = (
 		<div
 			className={styles.face}
 			data-drawing={drawn ? undefined : ""}
@@ -134,10 +166,13 @@ function Face({
 					<ThingPart part="Settings" readOnly={!here} thing={thing} workspace={workspace} />
 				</div>
 			) : null}
-			{face.share && (row.letIn || share !== undefined) ? <ShareRows thing={thing} workspace={workspace} /> : null}
+			{/* Share marks its parties' list as awaited: the face waits for it. */}
+			{face.share && (row.letIn || row.shares) ? <ShareRows thing={thing} workspace={workspace} /> : null}
 			{here && !row.fixed ? <Manage face={face} manage={manage} row={row} workspace={workspace} /> : null}
 		</div>
 	);
+	// Its own head and its Rename row meet in its own scope; a host's title in the host's.
+	return titled === "host" ? rows : <ThingTitleScope.Provider value={scope}>{rows}</ThingTitleScope.Provider>;
 }
 
 /** How long a face waits for its parts before it shows without them (a part that draws nothing for this reader). */
@@ -145,25 +180,25 @@ const DRAW_WAIT_MS = 400;
 
 /**
  * Whether the face under `root` has drawn: nothing is `waiting` (the face's own reads) and every part it awaits
- * (`data-things-awaits`) has drawn something, or `DRAW_WAIT_MS` passed; once drawn it stays so.
+ * (`data-things-awaits`) has drawn something, or `DRAW_WAIT_MS` passed since the face mounted; once drawn it stays so.
  */
 function useDrawn(root: RefObject<HTMLDivElement | null>, waiting: boolean): boolean {
 	const [drawn, setDrawn] = useState(false);
+	useEffect(() => {
+		const timer = setTimeout(() => setDrawn(true), DRAW_WAIT_MS);
+		return () => clearTimeout(timer);
+	}, []);
 	useLayoutEffect(() => {
 		const element = root.current;
-		if (drawn || element === null) return;
+		if (drawn || waiting || element === null) return;
 		const check = () => {
 			const parts = element.querySelectorAll("[data-things-awaits]");
-			if (!waiting && [...parts].every((part) => part.firstElementChild !== null)) setDrawn(true);
+			if ([...parts].every((part) => part.firstElementChild !== null)) setDrawn(true);
 		};
 		check();
 		const observer = new MutationObserver(check);
 		observer.observe(element, { childList: true, subtree: true });
-		const timer = setTimeout(() => setDrawn(true), DRAW_WAIT_MS);
-		return () => {
-			observer.disconnect();
-			clearTimeout(timer);
-		};
+		return () => observer.disconnect();
 	}, [root, drawn, waiting]);
 	return drawn;
 }
@@ -240,10 +275,10 @@ function Status({
 
 /**
  * The lines over a thing from above's part: an override kind's shown one "From Pi · read only here" with Override here
- * (the add sheet on its make form, starting from this one); then, for a Hide holder, its Hide switch: "From Pi · Hide
- * here" ("Hide here" under the override line), any kind (an override kind's hides the kind from above here, a hidden
- * one turns it back); a reader without Hide and no override line "From Pi · read only here"; then "Edit where it lives
- * ›".
+ * where `makes` offers the kind (the add sheet on its make form, starting from this one); then, for a Hide holder, its
+ * Hide switch: "From Pi · Hide here" ("Hide here" under the override line), any kind (an override kind's hides the kind
+ * from above here, a hidden one turns it back); a reader without Hide and no override line "From Pi · read only here";
+ * then "Edit where it lives ›".
  */
 function FromLine({
 	workspace,
@@ -258,6 +293,7 @@ function FromLine({
 	const names = useNames();
 	const held = useWorkspace(workspace, NO_READ);
 	const hide = held.kind === "ready" ? held.held.can.hide : undefined;
+	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
 	const kinds = useKindsData(["kinds"])?.kinds;
 	const links = useLinks();
 	const action = useAction();
@@ -265,7 +301,8 @@ function FromLine({
 	const kind = kinds?.[row.kind];
 	if (kind === undefined || row.from === null) return null;
 	const place = placeName(path, row.from, names);
-	const overrideLine = kind.override && !row.hidden;
+	// Override here only where `makes` offers the kind (none in a session for session defaults, `appliesBelow`).
+	const overrideLine = kind.override && !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });
 	const home = <EditWhereItLives from={row.from} thing={row.thing} />;
 	if (!overrideLine && hide === undefined)
 		return (
@@ -331,8 +368,8 @@ function FromLine({
 }
 
 /**
- * "Edit where it lives ›": opens thing `thing`'s Settings face at `from`, the place it lives (through the view host: in
- * the app drawing the page, one history step), shown where the reader may see it there.
+ * "Edit where it lives ›": a link to thing `thing`'s Settings face at `from`, the place it lives (the page's one link
+ * listener: a history step to its arrival address), shown where the reader may see it there.
  */
 function EditWhereItLives({ from, thing }: { readonly from: WorkspaceId; readonly thing: ThingId }) {
 	const { t } = useMessages(page);
@@ -340,22 +377,23 @@ function EditWhereItLives({ from, thing }: { readonly from: WorkspaceId; readonl
 	const home = useLocate({ workspace: from, thing });
 	if (home.kind !== "ready") return null;
 	return (
-		<Button
+		<ButtonLink
 			className={styles.whereItLives}
 			data-things-where-it-lives=""
 			density="compact"
 			hierarchy="tertiary"
-			onClick={() => links.open({ kind: "thing", workspace: from, thing }, SETTINGS)}
+			href={links.href({ kind: "thing", workspace: from, thing }, SETTINGS)}
 		>
 			{t("editWhereItLives")}
-		</Button>
+		</ButtonLink>
 	);
 }
 
 /**
- * Manage, for a thing living here and not fixed, each row where the host offers it (`manage`) and the kind's `face`
- * allows it: Opens with (two views or more, let in; given by Rename), Move… (let in, Move), Delete (Move: removing is
- * deleting, behind a confirm); nothing, no heading either, where no row shows.
+ * Manage, for a thing living here and not fixed: Rename (let in, Rename, while a renamable title of the thing shows in
+ * the scope around the face: it starts that title's edit), then each row where the host offers it (`manage`) and the
+ * kind's `face` allows it: Opens with (two views or more, let in; given by Rename), Move… (let in, Move), Delete (Move:
+ * removing is deleting, behind a confirm); nothing, no heading either, where no row shows.
  */
 function Manage({
 	workspace,
@@ -380,16 +418,21 @@ function Manage({
 	const opensWith = viewOpensWith(row.view);
 	const choices = useOpensWithChoices(target, opensWith);
 	const name = names.thing(row.kind, row.name);
+	const startRename = useRenameStart();
 	const offers = (item: "move" | "delete") =>
 		move !== undefined && face.manage.includes(item) && manage.includes(item);
+	const renames = row.letIn && rename !== undefined && startRename !== undefined;
 	const opens = row.letIn && manage.includes("opensWith") && choices.length > 0;
 	const moves = row.letIn && offers("move");
 	const deletes = offers("delete");
-	if (!opens && !moves && !deletes) return null;
+	if (!renames && !opens && !moves && !deletes) return null;
 	return (
 		<>
 			<RowHeading>{t("manage")}</RowHeading>
 			<RowList data={{ "data-things-manage": "" }}>
+				{renames ? (
+					<ActionRow data={{ "data-things-rename-start": "" }} label={t("rename")} onChoose={startRename} plain />
+				) : null}
 				{opens ? (
 					<OpensWithRow
 						choices={choices}
@@ -410,7 +453,7 @@ function Manage({
 				) : null}
 				{moves ? (
 					<ActionRow
-						data={{ "data-things-move-open": "" }}
+						data={{ ...PANE_OPENS, "data-things-move-open": "" }}
 						label={t("moveOpen")}
 						onChoose={() => setOpen("move")}
 						plain
@@ -419,7 +462,7 @@ function Manage({
 				{deletes ? (
 					<ActionRow
 						danger
-						data={{ "data-things-delete": "" }}
+						data={{ ...PANE_OPENS, "data-things-delete": "" }}
 						label={t("delete")}
 						onChoose={() => setOpen("delete")}
 					/>
@@ -489,6 +532,8 @@ function Confirm({
 			onClose={onClose}
 			onConfirm={async (ctx) => {
 				await onConfirm(ctx);
+				// The question ended under it (Back): the person is elsewhere now.
+				if (ctx.abortSignal?.aborted === true) return;
 				links.open({ kind: "workspace", workspace }, SETTINGS);
 			}}
 			text={t("deleteNote")}

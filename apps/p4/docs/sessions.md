@@ -177,7 +177,8 @@ message is theirs alone. The session's own worker and the server are refused, as
 
 **Entries** are Durable's: committed entries never change, so the page merges each view into Durable's
 `ConversationTranscript` (`conversation-model.ts`), which only grows and loads earlier pages and gaps through
-`entries`. The feed's `view` is `unknown` on the wire: cast it to `ConversationView | null` (`/v1/web`, with
+`entries`; a page or a gap that fails to load says so with Retry and asks no more until it is pressed (the list asks
+for earlier entries at every scroll frame), and so does a watch of the view that failed. The feed's `view` is `unknown` on the wire: cast it to `ConversationView | null` (`/v1/web`, with
 `EntryRecord`); it holds a window of the newest 50 to 100 entries. Rows are built from the entries only when they
 change, never per token; the streaming answer and queued
 inputs are a live tail. Another plugin draws its own entry kind with `entryRenderer(self, Entry, Render)` and its tool's
@@ -194,11 +195,16 @@ summary) with its step count and the run's time. Its steps are never rows: insid
 the line is a button with a chevron that shows the run in the steps view (`StepsPane`, `steps-view.tsx` on the Timeline
 stand-in, `stand-ins/timeline.tsx`) at the step in front, the run named by its first step (`stepId`), never by its
 row's key, which follows the row before it; the line keeps its pressed look while the view shows its run
-(`steps-shown.ts`, a page slot the view writes). The view finds the run in the rows it builds as the transcript does,
+(`steps-shown.ts`, a page slot per session in which each steps view keeps its own entry, so closing one view leaves
+another's line pressed; a line reads only whether its own run shows). The view finds the run in the rows it builds as the transcript does,
 from the same model (`ConversationModels`), with the streaming answer's steps while the run goes on
-(`streaming-steps.ts`); a run the loaded entries don't hold shows what to press. What a turn's calls made for the reader
-is a `results` row (each card's `result`, `rows/results-row.tsx`): after the turn's answer once the turn is over, or in
-place right after its call, the run's line split around it, live while the call runs (the line before it goes on
+(`streaming-steps.ts`); a run the loaded entries don't hold shows what to press, while the feed loads, without Read
+or when it failed the view says that instead (`conversation-hold.ts`, the transcript's and the composer's hold too). What a turn's calls made for the reader
+is a `results` row (each card's `result`, `rows/results-row.tsx`): after the turn's answer once the turn is over, under
+a quiet heading in the cards' summary words ("Wrote 2 files", `activityWords` as a run's line), a settled script's
+calls' results among them at the script's place (`resultPlacement`; a card reads what such a call acted on from its
+tool's `subject`, its arguments being the request), or in place right
+after its call (no heading), the run's line split around it, live while the call runs (the line before it goes on
 until the call is over, `goingIndex`; target-api §18, "Tool cards").
 The streaming answer's row comes with its first words that show: a code fence's opening line or a table's header row,
 which the Markdown holds back while it is written, adds no empty row (`tailRows`). A code block in the block still
@@ -208,7 +214,8 @@ has no answer row: its run's line reports it shown (`answeredAt`), as the read m
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
 A picture in a message or a call's result opens the transcript's picture viewer (Elanor's `ImageViewer`,
 `picture-viewer.tsx`; one per transcript and per steps view, outside the rows) as a sheet, so Back closes it; it steps
-through that message's or result's pictures, also those its grid counts instead of showing.
+through that message's or result's pictures, also those its grid counts instead of showing. A picture whose bytes
+failed says so on its cell, with Retry.
 
 **How much of a turn shows is the reader's** (p3's `detail`, carried over as a personal preference, owner decision):
 `DetailLevel` (`transcript/detail.ts`, `pi.transcript.detail`, 1 to 4, default 2), declared by the transcript's server
@@ -219,7 +226,9 @@ committed. 2: as described above. 3: each answer's thinking a closed `thought` r
 (`rows/thought-row.tsx`), only runs of calls on lines. 4: thinking open, and each call a `step` row of its own
 (`rows/step-row.tsx`, a one-item Ticker, pressed it shows the call in the steps view); no lines but the one waiting
 for a run's first step. The steps view builds its rows as at 2 (at 1 as at 1) and finds the run holding the step it
-was given, so a run shows whole, its thinking among its calls, at every level. Live thinking stays on the run's line at every level until its answer is committed.
+was given, so a run shows whole, its thinking among its calls, at every level; a run further back than the loaded
+entries (its address opened again after a reload) offers Load earlier, and once the conversation's start is loaded and
+no run holds the step, it says the run isn't there. Live thinking stays on the run's line at every level until its answer is committed.
 
 A run's line and a compaction's marker are each one element from their live start to their committed end (Elanor: else
 the line doesn't roll and the end isn't announced): both are keyed by the row before them (`afterKey`), so the live
@@ -266,7 +275,8 @@ press and a release once there.
   queued (`gone`) stays as it is, and the composer says so above the field.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over A
   in its footer (the ghost look; plain text without Configure), and `check` over the mentions plugin's `Mentions` (held
-  beside the feed: the same worker, never a start of its own). Renders nothing without Send. A pick and a send go out
+  beside the feed: the same worker, never a start of its own). Renders nothing without Send, and nothing while A loads;
+  a refused or failed A (or, for a subagent, A's lists) says so where the composer goes. A pick and a send go out
   at once, unordered: a send right after a pick may go to the previous model. No model to answer (none offered here,
   or the choice no longer offered: `useModelNotice`) is said above the field; so is an archived subagent's "Sending
   restores this subagent" to a reader with Archive (whose send calls `archiveAgent` first; without Archive, no
@@ -274,13 +284,17 @@ press and a release once there.
   figures (`ConversationFigures`, `figures.tsx`), always there: how full the context is (Elanor's `Meter` and
   "9.3K/128K" against the chosen model's `contextWindow`; a narrow composer leaves "/128K" out), the newest request's
   cache hit rate ("CH 99%") and what the conversation cost in whole dollars ("$0", "<$1", "$12"); empty before the
-  first answer ("0/128K", "CH –", "$0"), a skeleton while one loads. Each opens an Elanor `Popover` with the figure in
+  first answer ("0/128K", "CH –", "$0"), a skeleton while one loads (and while the view isn't current: a failed one,
+  which the transcript says). Each opens an Elanor `Popover` with the figure in
   detail (a bar of its parts, a row per part). They are derived on the page from committed state only
   (`conversation-figures.ts`), so they render once per commit, never per token: the context's size as Durable's
   `estimateContext` measures it (the newest answer's `usage` after the newest compaction, plus pi-ai's estimate of
-  what came after it, counted on the page, a mention's emptied expansion as the size it held), the cache split and the
+  what came after it, counted on the page, a mention's emptied expansion as the size it held; "–" while that answer is
+  further back than the loaded entries: the size waits for the reader's earlier pages, never counts the loaded part as
+  all of it), the cache split and the
   last answer's cost from the newest answer's `usage` (also across a compaction), the conversation's spend from its
-  ledger `docs["pi.usage"]` (Durable's `UsageState`; this conversation's own, not its subagents'). The context's split
+  ledger `docs["pi.usage"]` (Durable's `UsageState`; this conversation's own, not its subagents'), summed once per
+  ledger. The context's split
   into system prompt and tools (p3 has it) needs estimates only the worker can make (the prompt sections and tool
   definitions a request sends): not shown.
 - `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send and below, completions at their
@@ -295,7 +309,9 @@ press and a release once there.
   (`uploads.ts`: how each goes is data in a page slot per draft beside the draft's, so an upload goes on while the
   composer is away and lands into the draft), its mention in place once landed; files over 25 MB left out and failures said above the field
   (`upload-notices.tsx`); a send holding a failed upload sends nothing, one holding uploads under way leaves the field
-  and goes once they landed. Upload chips are never stored (`draft.ts`), so a page load drops them.
+  and goes once they landed (one failing puts it back where it was sent, without taking the focus); one holding an
+  upload the code before a plugin reload started sends nothing and says to wait or remove it. Upload chips are never
+  stored (`draft.ts`), so a page load drops them.
 - `AttachDrop { to, children }`: the conversation's view (transcript and composer) as a drop zone for files, its scrim
   shown while files are dragged over and the composer `to` names can attach; the session's own view and the coding
   app's frame wrap their conversation in it (`attach-drop.tsx`).
@@ -477,7 +493,7 @@ Paths under `apps/p4/plugins/`.
   (`RowCache`); a run's line, `transcript/rows/activity-row.tsx`; a step's words, `transcript/call-words.tsx`; the
   steps view, `transcript/steps-view.tsx` (`StepsPane` in `contract.web.ts`); a personal preference declared and
   edited by its plugin, `transcript/detail.ts`, `transcript/server.ts`, `transcript/detail-picker.tsx`.
-- Figures from committed state: `transcript/conversation-figures.ts` (`conversationFigures`), drawn by
+- Figures from committed state: `transcript/conversation-figures.ts` (`transcriptFigures`, `spentOf`), drawn by
   `transcript/figures.tsx` (`ConversationFigures`).
 - Extension points: `transcript/contract.web.ts` (`entryRenderer`, `toolCard`, `SessionParts`, `composerPart`); the
   smallest card: `transcript/codemode-card.ts`.

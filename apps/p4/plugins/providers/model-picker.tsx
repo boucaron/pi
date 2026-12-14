@@ -4,7 +4,7 @@
 // a group named "Model"; in a toolbar (the composer's footer, Max's Composer spec), compact ghost triggers in the
 // toolbar's secondary text, laid out by the toolbar itself. The model's list is a search over the models grouped by
 // model provider (`model-list.ts`), a check at the end of the chosen one; a provider is named by its own name (its row's
-// `name`: "Personal Radius" and "Radius models" apart, though both are Radius), in the groups and the trigger alike. Both lists are popovers at every width; the
+// `name`: "Personal Radius" and "Radius" apart, though both are Radius), in the groups and the trigger alike. Both lists are popovers at every width; the
 // search takes the focus as the model's opens, except on a touch screen, where it would raise the keyboard. A model
 // picked keeps the level, a level keeps the model; picking the choice there is changes nothing. Without `onChange` the
 // choice is plain text; while `models` is `undefined`, both triggers with skeletons; a `value` no longer offered shows
@@ -37,7 +37,7 @@ import {
 	ValueRow,
 	WarningIcon,
 } from "@earendil-works/p4/v1/web";
-import { memo, type ReactNode, type Ref, useImperativeHandle, useMemo, useState } from "react";
+import { memo, type ReactNode, type Ref, useCallback, useImperativeHandle, useMemo, useState } from "react";
 import type { ProviderRows } from "./contract.ts";
 import { ModelProviderV1 } from "./contract.ts";
 import type { ModelPickerHandle, ModelPickerProps, ModelPickerVariant } from "./contract.web.ts";
@@ -523,10 +523,11 @@ function useModelList(
 			if (next !== null) picked(next);
 		},
 	};
-	const opened = () => {
+	// One function for the list's life: the picker's handle is built over it.
+	const opened = useCallback(() => {
 		setQuery("");
 		setRecent(recentProviders());
-	};
+	}, []);
 	return { root, shown: { groups, found, searching } satisfies Shown, opened };
 }
 

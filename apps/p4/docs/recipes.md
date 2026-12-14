@@ -927,6 +927,9 @@ self.contribute(SessionParts, [
   thing by its id: `useSessionSide()?.open(thing)`; `{ focus: false }` places it without moving the person's focus.
   `useSessionSide()` is `undefined` where a session shows without an area (its own view, a hosted view): offer
   nothing there.
+- A control in the entry that opens something (`route.go`, `useSessionSide()?.open`, a link's `open`, a first sheet)
+  is a link or carries `PANE_OPENS` (`/v1/web/layout`, spread on it): a press on it in a pane not focused is then that
+  open alone. Unmarked, the press focuses the entry's pane first, and Back from the open skips the view shown before.
 
 See: target [§18](target-api.md#18-reusing-built-ins) (`SessionParts`), [§20](target-api.md#20-writing-an-app-the-coding-app)
 ("The session frame", "The session's area").
@@ -953,7 +956,7 @@ fileViewer(self, {
   CSP is the page's: a blob URL shows in an `img`, a frame or a player; anything else a plugin's own `Http` `csp`.
 - `place` is `"pane"` (the File pane: the whole file) or `"inline"` (cut to the card's height).
 - `FilePreview { session, path }` shows a file in place by its viewers (nothing for a file only the text viewer
-  shows); `FileLink` opens it in the File pane.
+  shows); the transcript's `PathChip { path }` is its chip, opening it in the File pane.
 
 See: target [§18](target-api.md#18-reusing-built-ins) (`FileViewers`, `FilePreview`).
 
@@ -1014,7 +1017,8 @@ A place's settings are its Settings face (the coding app's ⚙, a rail row's Set
 and those coming down from above, each opening its own face with its kind's Settings part. There is no section
 registry: a setting is a thing. Declare a thing kind with a Settings part, and it appears in Things like any other.
 A thing made at the place (+ New here) shows its name alone; an inherited one adds `(from <place>)`. An `override`
-kind shows only the one in effect, with Override here and Disable here on one from above.
+kind shows only the one in effect, with Override here and Disable here on one from above. A row of your part that
+opens a sheet or another page carries `PANE_OPENS` in its `data`: a thing's face can show in a pane.
 
 ```tsx
 // rc-team/web.tsx
@@ -1024,6 +1028,8 @@ kind shows only the one in effect, with Override here and Disable here on one fr
 - A kind that implements an interface whose owner gives a heading (`interfaceHeading`) groups with its siblings
   ("Model provider", "Machines").
 - Each control needs its tick: without it a row is read only, never hidden.
+- A Settings face can show in a pane (a session's area shows a kind with no view of its own by its face): a row that
+  opens a sheet or another page carries `PANE_OPENS` in its `data`, so a press on it there is that open alone.
 - An install-wide setting of Pi's own, not a thing, is a row in This Pi: `PiSettings` (`/v1/web`), owners only.
 
 See: target [§20 "A place's Settings"](target-api.md#a-places-settings), [apps.md "Settings
@@ -1226,7 +1232,9 @@ export function NewNotebook({ workspace }: { readonly workspace: WorkspaceId }) 
   its kind's `making`'s.
 - The built-in "+ New" is the add sheet, `AddThing { workspace, kind?, start?, opens?, onAdded, onClose }` (`opens`:
   what it made opens; `start: { kind, overrides? }` opens on one kind's make form): Recommended here first
-  (`Recommended`), then everything `makes` offers. A button of yours opens it; a place's Settings face has + New here.
+  (`Recommended`), then everything `makes` offers (in a session the kinds with no view of their own folded under
+  "Configuration": `workspacePage`'s `configuration`). A button of yours opens it; a place's Settings face has + New
+  here.
 
 See: target [§8](target-api.md#makes-and-make), [§18](target-api.md#18-reusing-built-ins).
 
@@ -1284,7 +1292,7 @@ describe("people", () => {
 ```
 
 - `setRole` takes a party the picker offers the caller (`usePicker`); one no longer offered is refused, so are a group
-  a workspace manages outside its subtree and the owner's own row at Pi. A role on a thing needs Admin on it as seen
+  a workspace manages outside its subtree and an owner's own row at Pi. A role on a thing needs Admin on it as seen
   from here too.
 - Who wins: a party's own nearest row decides over group rows farther up; a nearer group row only raises; its own
   None takes them out here and below; an Admin row from above passes None and Private (target §11).
@@ -1676,6 +1684,7 @@ import {
   useThings,
   type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import { PANE_OPENS } from "@earendil-works/p4/v1/web/layout";
 import { memo, useMemo } from "react";
 import { InviteButton } from "./invite-button.tsx";
 import { messages } from "./messages.ts";
@@ -1695,6 +1704,7 @@ export function TeamBoard({ workspace }: WorkspaceViewProps<undefined>) {
         <NewNotebook workspace={workspace} />
         <InviteButton workspace={workspace} />
         <IconButton
+          {...PANE_OPENS}
           aria-label={t("settings")}
           data-team-settings=""
           onClick={() => links.open({ kind: "workspace", workspace }, { kind: "settings" })}
@@ -2501,6 +2511,7 @@ export const TallyRoute: RouteShape<TallyMode> = {
 // rc-tally/tally-view.tsx
 import { Button, Stack, Text } from "@earendil-works/elanor-react";
 import { type ThingViewProps, useAction, useEvents, useMessages } from "@earendil-works/p4/v1/web";
+import { PANE_OPENS } from "@earendil-works/p4/v1/web/layout";
 import { useState } from "react";
 import type { TallyKind } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -2537,6 +2548,7 @@ export function TallyScreen({ held, route }: ThingViewProps<typeof TallyKind, ty
         </Button>
       )}
       <Button
+        {...PANE_OPENS}
         hierarchy="tertiary"
         data-tally-mode
         onClick={() => route.go(route.value === "goal" ? "count" : "goal")}
@@ -2560,6 +2572,9 @@ export function TallyScreen({ held, route }: ThingViewProps<typeof TallyKind, ty
   never throws, and its `pending` and `error` belong to this thing, so a late answer for another tally shows nothing
   here.
 - A malformed piece (parse answers `undefined`) falls back to the view's start with a replace.
+- A control that opens something (a `route.go`, `useSessionSide()?.open`, a link's `open`, a first sheet) is a link or
+  carries `PANE_OPENS` (`/v1/web/layout`): in a session's area, where any kind's view can show, a press on it is then
+  that open alone. Unmarked, the press focuses its pane first, and Back from the open skips the view shown before.
 - `data-<plugin>…` attributes on what a test finds.
 
 Test: `rc-tally/test/tally-route.test.ts`.
@@ -2704,7 +2719,8 @@ See: target [§18](target-api.md#18-reusing-built-ins), [§21 "The chrome"](targ
 `useSheet()` owns one history entry for the stack of sheets, and `SheetFrame` draws a sheet as a modal from 48rem and
 a drawer below; the rules are [`page.md`](page.md)'s. `NewNotebook` ([make a thing from the
 page](#i-want-to-make-a-thing-from-the-page)) opens its sheet with `sheet.open("new-notebook")`, draws it while
-`sheet.isOpen("new-notebook")`, and navigates to the new notebook before `sheet.close()`.
+`sheet.isOpen("new-notebook")`, and navigates to the new notebook before `sheet.close()`. The control that opens the
+first sheet carries `PANE_OPENS` (`/v1/web/layout`): inside a pane a press on it is then that open alone.
 
 See: target [§21 "Back, reload, links"](target-api.md#back-reload-links).
 
@@ -3077,6 +3093,10 @@ it("counts with Write, shows the count with Read alone, and is gone without a ti
   `components` stands in for other plugins' tokens.
 - Assert `page.log.moves` (each history step with its address), `page.log.calls`, `page.rendered("MyRow")` (renders by
   key) and `page.errors` empty.
+- Assert on text or `null`, never with an element as an operand of `assert.equal`, `deepEqual` and their kin:
+  `assert.ok(page.screen.queryByText("1") === null, "gone")`, `assert.equal(row?.textContent, "1")`. A failing
+  `assert.equal(element, null, "gone")` doesn't fail: Node builds its diff (also with a message given) over the
+  element's React fiber, which reaches the whole page, and takes the machine's memory (testing.md "Footguns").
 - Keep a browser test (`openPage`) for the look at both widths, light and dark, and for layout and the real history.
 
 See: [`testing.md`](testing.md) "The page, stand-ins".

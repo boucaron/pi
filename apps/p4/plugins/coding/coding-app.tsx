@@ -8,7 +8,8 @@
 // kind's own view; a plain workspace, a thing, a person, a group) in its own view by the order, hosted with the rest of
 // the app's piece. With its piece `~settings` (`app-route.ts`, the app's declared Settings piece: every Settings face
 // opened in the app, by a link or a move to a target's Settings from it, shows here) the focused place's Settings face (the rail's
-// root at the start) in the main area, a thing's too (Back returns to its view); with `~new/<workspace>`, the start
+// root at the start) in the main area, a thing's too (Back returns to its view; its Rename row starts the edit of the
+// name in the Settings path, the two in one `ThingTitleScope`); with `~new/<workspace>`, the start
 // screen with its Where preset there (every "new session" in the app: the add sheet's Session row opens it,
 // `StartOpener`); with `~side/<part>` or `~thing/<thing>`, the focused view of a session's area (any other focus falls
 // back to the main area).
@@ -28,7 +29,7 @@ import {
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
 import type { ChromeVariant } from "@earendil-works/p4/v1/web/chrome";
-import { SettingsNavigation } from "@earendil-works/p4/v1/web/things";
+import { SettingsNavigation, ThingTitleScope, useThingTitleScope } from "@earendil-works/p4/v1/web/things";
 import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 import { AppFrame } from "./app-frame.tsx";
 import { type CodingRoute, MAIN, SETTINGS } from "./app-route.ts";
@@ -39,7 +40,7 @@ import { RailRootProvider, useRailModel } from "./rail-data.tsx";
 import { RailFoot } from "./rail-foot.tsx";
 import { RoutedSessionFrame } from "./session-frame.tsx";
 import { SettingsHeader } from "./settings-header.tsx";
-import { CODING_MANAGE, OpenSettings, useSettingsExit } from "./settings-route.tsx";
+import { codingManage, OpenSettings, useSettingsExit } from "./settings-route.tsx";
 import { PluginsScreen, Start, StartOpener } from "./start.tsx";
 
 /** What the app reads of Pi at home: its id. */
@@ -94,11 +95,19 @@ function Frame({
 	const openStart = useCallback((place: WorkspaceId) => route.go({ kind: "start", place }), [route]);
 	const model = useRailModel(railRoot, choice, path, focus);
 	const rail = useMemo(() => <RailView model={model} />, [model]);
+	// The rail's things switch, toggled in the foot.
+	const { showThings, setShowThings } = model;
 	const foot = useCallback(
 		(variant: ChromeVariant, closeDrawer?: () => void) => (
-			<RailFoot closeGlobal={closeGlobal} closeDrawer={closeDrawer} variant={variant} />
+			<RailFoot
+				closeGlobal={closeGlobal}
+				closeDrawer={closeDrawer}
+				setShowThings={setShowThings}
+				showThings={showThings}
+				variant={variant}
+			/>
 		),
-		[closeGlobal],
+		[closeGlobal, showThings, setShowThings],
 	);
 	return (
 		<RailRootProvider value={railRoot}>
@@ -150,12 +159,14 @@ function useMainArea(
 						data-coding-place-settings={target.kind === "workspace" ? target.workspace : undefined}
 						key={target.kind === "workspace" ? target.workspace : target.thing}
 					>
-						<SettingsHeader target={target} path={path} close={close} />
-						<div className={styles.hosted} data-coding-hosted-settings="">
-							<SettingsNavigation.Provider value="path">
-								<Settings manage={CODING_MANAGE} target={target} titled="host" />
-							</SettingsNavigation.Provider>
-						</div>
+						<TitleScope>
+							<SettingsHeader target={target} path={path} close={close} />
+							<div className={styles.hosted} data-coding-hosted-settings="">
+								<SettingsNavigation.Provider value="path">
+									<Settings manage={codingManage(target)} target={target} titled="host" />
+								</SettingsNavigation.Provider>
+							</div>
+						</TitleScope>
 					</div>
 				</Inset>
 			),
@@ -212,6 +223,11 @@ function OrdinaryArea({
 /** A screen of the main area inset from the frame's edges, as the chrome insets a view under its bar. */
 function Inset({ children }: { readonly children: ReactNode }) {
 	return <div className={styles.inset}>{children}</div>;
+}
+
+/** The scope where the Settings path's name and the thing's face's Rename row starting its edit meet. */
+function TitleScope({ children }: { readonly children: ReactNode }) {
+	return <ThingTitleScope.Provider value={useThingTitleScope()}>{children}</ThingTitleScope.Provider>;
 }
 
 /** The focus's ordinary view in the main area. */

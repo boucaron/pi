@@ -1,18 +1,19 @@
 // The transcript plugin's contract for web facets (`@earendil-works/p4/v1/web/transcript`, target §18, §19): the page
 // components' tokens (`Transcript`, the rows only; `SessionComposer`, the composer wired to send and stop; `Composer`,
-// the field; `AttachDrop`, a conversation's view as a drop zone for files), so an app swaps each alone; the
-// transcript's extension points: entry renderers (`entryRenderer`, another plugin's entry kind drawn by its own
-// component, its data typed by Durable's `defineEntry`, never checked), tool cards (`toolCard`, a tool's card: its
-// words on a run's line, its step in the steps view, its result for the reader, with the call's types the card reads;
-// `standalone` for calls shown as rows of their own, `arrived` for calls that end while a transcript watches) and the
-// composer's parts (`composerPart`: buttons beside Send and in the row below, completions at a typed trigger: mentions,
-// or plain text; and how files attach), one entry per entry kind, tool name and part: the first by plugin name wins, a
-// second is reported; and what any plugin adds to a session view (`SessionParts`: header items and side entries, each
-// side entry with its own piece of the address, made by `sidePart` over its token; the transcript's own, the steps view
-// `StepsPane`), with the session area's opener a session frame provides to what it shows (`useSessionSide`, a tool
-// card's "open beside", the agent's open). Tokens, types and registrations only (and the few lines by which `sidePart`
-// hosts an entry over its piece): each importing plugin bundles a copy (its contexts shared through `namedContext`);
-// the components behind the tokens are the transcript plugin's web facet's (`web.tsx`).
+// the field; `AttachDrop`, a conversation's view as a drop zone for files; `PathChip`, a path drawn as an answer draws
+// it), so an app swaps each alone; the transcript's extension points: entry renderers (`entryRenderer`, another
+// plugin's entry kind drawn by its own component, its data typed by Durable's `defineEntry`, never checked), tool cards
+// (`toolCard`, a tool's card: its words on a run's line, its step in the steps view, its result for the reader, with
+// the call's types the card reads; `standalone` for calls shown as rows of their own, `arrived` for calls that end
+// while a transcript watches) and the composer's parts (`composerPart`: buttons beside Send and in the row below,
+// completions at a typed trigger: mentions, or plain text; and how files attach), one entry per entry kind, tool name
+// and part: the first by plugin name wins, a second is reported; and what any plugin adds to a session view
+// (`SessionParts`: header items and side entries, each side entry with its own piece of the address, made by `sidePart`
+// over its token; the transcript's own, the steps view `StepsPane`), with the session area's opener a session frame
+// provides to what it shows (`useSessionSide`, a tool card's "open beside", the agent's open). Tokens, types and
+// registrations only (and the few lines by which `sidePart` hosts an entry over its piece): each importing plugin
+// bundles a copy (its contexts shared through `namedContext`); the components behind the tokens are the transcript
+// plugin's web facet's (`web.tsx`).
 
 import type { ComposerSuggestionTrigger } from "@earendil-works/elanor-react";
 import type {
@@ -160,21 +161,14 @@ export type ComposerProps = {
 		  ) => Promise<readonly MentionAvailability[]>)
 		| undefined;
 	/**
-	 * A send of this draft started elsewhere (a new session's first message, written on a new-session screen). If it is
-	 * refused, its parts come back into the field (mentions as chips) with the reason. Taken once per `sent`.
-	 */
-	readonly sending?: { readonly parts: readonly SendPart[]; readonly sent: Promise<unknown> } | undefined;
-	/**
 	 * An event notice from the placing view (a refused model pick), shown above the field before the draft's notices;
-	 * its × and the next send call `onClose`. Keep the same object while it shows: a new one renders the composer's
-	 * root again.
+	 * its × and the next send call `onClose` (read when called: a new function renders nothing).
 	 */
 	readonly notice?: { readonly text: string; readonly onClose: () => void } | undefined;
 	/**
 	 * A state from the placing view (no model to answer here), shown above the field first, a warning without a ×,
 	 * while it is given; `live` when it started while the person watched (it is announced then), not when it was there
-	 * as the placing view's data arrived. Keep the same object while it shows: a new one renders the composer's root
-	 * again.
+	 * as the placing view's data arrived.
 	 */
 	readonly state?: { readonly text: string; readonly live: boolean } | undefined;
 	/**
@@ -266,6 +260,17 @@ export type SenderLineProps = { readonly sender: MessageSender };
  */
 export const SenderLine = transcriptWeb.component<SenderLineProps>("sender-line");
 
+/** What `PathChip` is placed with: a path a tool was given or an answer wrote, and its words (left out: the path). */
+export type PathChipProps = { readonly path: string; readonly label?: string };
+
+/**
+ * A path drawn as an answer draws it (section 18, "An answer's mentions"): the chip of what the conversation's path
+ * reader finds it names (a file's, opening the File pane beside the conversation), its words as plain text while it is
+ * read, where it names nothing and outside a transcript. A tool card's result names its file with it (the write
+ * tool's).
+ */
+export const PathChip = transcriptWeb.component<PathChipProps>("path-chip");
+
 /** What an entry renderer gets: the entry, its data typed by its entry kind, and where it is. */
 export type EntryRendererProps<D extends JsonValue> = {
 	readonly entry: EntryRecord & { readonly data: D };
@@ -318,6 +323,14 @@ export type CardCall = {
 	 * while that input lies above them, after a gap, or for a turn no input began).
 	 */
 	readonly turn?: InputAuthor;
+	/**
+	 * A settled script's call: what it acted on, as its tool's `subject()` kept it from the call's final arguments (a file
+	 * tool's `{ path }`, authoritative over `args`, which are the script's request and may be cut); `null` when the
+	 * script's list kept none (a tool without one, a script stored before subjects existed). Absent for any other call: a
+	 * call of the run, whose `args` are the model's request, and a running script's call, whose `args` are those it runs
+	 * with.
+	 */
+	readonly subject?: JsonObject | null;
 };
 
 /** An image a call's result shows: a reference, its bytes loaded when drawn. */
@@ -410,6 +423,11 @@ export type ToolCard = {
 	input?(call: ToolCall): StepCode | null;
 	/** What the call gave back, as code, in its step; `null`: nothing. Left out: its text output. */
 	output?(call: ToolCall): StepCode | null;
+	/**
+	 * The language its text output is in, colored in its step (a read's: its file's, `codeLanguage`); left out or
+	 * `undefined`: plain. Not for a card's own `output`, nor a failure's error.
+	 */
+	outputLanguage?(call: ToolCall): string | undefined;
 	/**
 	 * What its step shows below its input in place of its output (a script's calls). Also drawn for a script's call of
 	 * the tool whose arguments are whole and whose card has no `CallDetail`, given as a call of the run: no diagnostics

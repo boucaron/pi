@@ -11,12 +11,13 @@ import {
 	DeleteIcon,
 	EditIcon,
 	ErrorLine,
+	type Result,
 	type ThingViewProps,
 	useAction,
 	useAgentName,
 	useMessages,
 } from "@earendil-works/p4/v1/web";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import type { Author, Note, NoteId, NotesKind } from "./contract.ts";
 import { messages } from "./messages.ts";
 import styles from "./notes.module.css";
@@ -40,9 +41,18 @@ export function NotesScreen({ held }: ThingViewProps<typeof NotesKind, typeof NO
 		[write, run],
 	);
 	const onRemove = useMemo(() => write && ((note: NoteId) => run((ctx) => write.remove({ note }, ctx))), [write, run]);
+	const onAdd = useMemo(() => write && ((text: string) => run((ctx) => write.add({ text }, ctx))), [write, run]);
+	// One page asked at a time: a second More while one is out would ask for the page after it too.
+	const [paging, setPaging] = useState(false);
+	const loadMore = async () => {
+		if (more === undefined) return;
+		setPaging(true);
+		await run((ctx) => more(ctx));
+		setPaging(false);
+	};
 	return (
 		<section className={styles.part}>
-			{write && <AddNote onAdd={(text) => action.run((ctx) => write.add({ text }, ctx))} />}
+			{onAdd && <AddNote onAdd={onAdd} />}
 			{list.rows.length === 0 ? (
 				<Text className={styles.faded}>{t("empty")}</Text>
 			) : (
@@ -53,12 +63,7 @@ export function NotesScreen({ held }: ThingViewProps<typeof NotesKind, typeof NO
 				</ul>
 			)}
 			{more && list.moreAfter && (
-				<Button
-					className={styles.more}
-					density="compact"
-					hierarchy="tertiary"
-					onClick={() => action.run((ctx) => more(ctx))}
-				>
+				<Button className={styles.more} density="compact" hierarchy="tertiary" disabled={paging} onClick={loadMore}>
 					{t("more")}
 				</Button>
 			)}
@@ -74,22 +79,34 @@ const NoteRow = memo(function NoteRow({
 	onRemove,
 }: {
 	readonly note: Note;
-	readonly onEdit: ((note: NoteId, text: string) => void) | undefined;
-	readonly onRemove: ((note: NoteId) => void) | undefined;
+	readonly onEdit: ((note: NoteId, text: string) => Promise<Result<null>>) | undefined;
+	readonly onRemove: ((note: NoteId) => Promise<Result<null>>) | undefined;
 }) {
 	const [editing, setEditing] = useState<string | undefined>(undefined);
+	const [saving, setSaving] = useState(false);
+	// Delete ignores presses while its call is out (a second would remove a note gone already); a ref, not state, so the
+	// removal renders no row.
+	const removing = useRef(false);
+	const remove = async () => {
+		if (onRemove === undefined || removing.current) return;
+		removing.current = true;
+		await onRemove(note.note);
+		removing.current = false;
+	};
 	const { t } = useMessages(messages);
 	if (editing !== undefined && onEdit !== undefined) {
+		// The editor closes once the server took the text, and only if it still shows what was sent: a refusal keeps
+		// the text to correct (its words under the list).
+		const save = async () => {
+			setSaving(true);
+			const result = await onEdit(note.note, editing);
+			setSaving(false);
+			if (result.kind === "done") setEditing((shown) => (shown === editing ? undefined : shown));
+		};
 		return (
 			<li className={`${styles.row} ${styles.editing}`}>
 				<TextArea aria-label={t("edit")} onValueChange={(value: string) => setEditing(value)} value={editing} />
-				<Button
-					density="compact"
-					onClick={() => {
-						onEdit(note.note, editing);
-						setEditing(undefined);
-					}}
-				>
+				<Button density="compact" disabled={saving} onClick={save}>
 					{t("save")}
 				</Button>
 				<Button density="compact" hierarchy="tertiary" onClick={() => setEditing(undefined)}>
@@ -117,12 +134,7 @@ const NoteRow = memo(function NoteRow({
 						</IconButton>
 					)}
 					{onRemove && (
-						<IconButton
-							aria-label={t("remove")}
-							density="default"
-							hierarchy="tertiary"
-							onClick={() => onRemove(note.note)}
-						>
+						<IconButton aria-label={t("remove")} density="default" hierarchy="tertiary" onClick={remove}>
 							<DeleteIcon />
 						</IconButton>
 					)}
@@ -149,27 +161,31 @@ function AgentWritten({ session, writtenAt }: { readonly session: SessionId; rea
 	return <span className={styles.written}>{t("written", useAgentName(session), writtenAt)}</span>;
 }
 
-/** The box a writer adds a note with: Add stays off while it holds only blanks. */
-function AddNote({ onAdd }: { readonly onAdd: (text: string) => void }) {
+/**
+ * The box a writer adds a note with: Add stays off while it holds only blanks or an add is out. The box empties once
+ * the server took the note, and only if it still holds what was sent: a refusal keeps the text to correct.
+ */
+function AddNote({ onAdd }: { readonly onAdd: (text: string) => Promise<Result<NoteId>> }) {
 	const [text, setText] = useState("");
+	const [adding, setAdding] = useState(false);
 	const { t } = useMessages(messages);
 	const blank = text.trim() === "";
+	const add = async () => {
+		if (blank || adding) return;
+		setAdding(true);
+		const result = await onAdd(text);
+		setAdding(false);
+		if (result.kind === "done") setText((shown) => (shown === text ? "" : shown));
+	};
 	return (
-		<Form
-			className={styles.add}
-			onFormSubmit={() => {
-				if (blank) return;
-				onAdd(text);
-				setText("");
-			}}
-		>
+		<Form className={styles.add} onFormSubmit={add}>
 			<TextArea
 				aria-label={t("newNote")}
 				onValueChange={(value: string) => setText(value)}
 				placeholder={t("newNote")}
 				value={text}
 			/>
-			<Button disabled={blank} type="submit">
+			<Button disabled={blank || adding} type="submit">
 				{t("add")}
 			</Button>
 		</Form>

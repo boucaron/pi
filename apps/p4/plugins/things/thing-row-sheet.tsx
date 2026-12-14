@@ -1,8 +1,11 @@
-// A thing row's sheet on a place's Settings face (target §20; the one rule for every row, groups mock 10, 11, 15):
-// Settings first when browsing settings. Open is a separate action for content, also used in a session's Things list.
+// A thing row's sheet on a place's Settings face (target §20; the one rule for every row, groups mock 10, 11, 15): the
+// row's ⋯ opens it (its tap opens the thing's Settings face), shown only where the sheet holds an action for the
+// reader (`row-actions.ts`, the rule its rows are drawn by). Open is a separate action for content, also used in a
+// session's Things list.
 // - A thing living here: Open, Rename (its name in place, Rename's tick), Move… and Delete (Move's tick, behind a
 //   question); a fixed thing (This device, the vault) no Move or Delete, its line saying why.
-// - A thing from above: Open, Override here (an override kind: the add sheet on its form, starting from this one),
+// - A thing from above: Open, Override here (an override kind `makes` offers the reader here: the add sheet on its form,
+//   starting from this one; none where it can't be made, as session defaults in a session),
 //   Hide here (Hide's tick: hidden here and below; it stays where it lives; for an override kind none of the kind
 //   from above applies here and below, its note in the kind's words: `thingPage`'s `hiddenLine`).
 
@@ -17,11 +20,9 @@ import {
 	MoveUpIcon,
 	RowList,
 	RowSheet,
-	SettingsIcon,
 	ThingPages,
 	useAction,
 	useKindIcon,
-	useLinks,
 	useMessages,
 	useMessageText,
 	useNames,
@@ -31,15 +32,18 @@ import {
 	VisibilityOffIcon,
 	WorkspacePages,
 } from "@earendil-works/p4/v1/web";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
-import { useKindsData } from "./kinds-data.ts";
 import { page } from "./page-messages.ts";
+import { useSheetActions } from "./row-actions.ts";
 import { ConfirmSheet } from "./row-sheet.tsx";
-import { SETTINGS } from "./settings-up.tsx";
 import { INFO } from "./workspace-info.ts";
 
-/** `row`'s sheet at `workspace`, `from` the name of the place it comes from (or lives in). */
+/**
+ * `row`'s sheet at `workspace`, `from` the name of the place it comes from (or lives in). `destination`, where the
+ * row's own tap goes: the thing's Settings face (`"settings"`: Open only for a kind with a view of its own, a
+ * configuration kind's Settings face being all it opens to) or the thing (`"view"`: Open for every thing let in).
+ */
 export function ThingRowSheet({
 	workspace,
 	row,
@@ -57,20 +61,20 @@ export function ThingRowSheet({
 	const names = useNames();
 	const icon = useKindIcon();
 	const openThing = useOpenThing();
-	const links = useLinks();
 	const pageOfKind = useRegistry(ThingPages)?.get(row.kind)?.value;
 	const held = useWorkspace(workspace, NO_READ);
 	const ready = held.kind === "ready" ? held.held : undefined;
-	const kinds = useKindsData(["kinds"])?.kinds;
 	const rename = ready?.can.rename;
 	const move = ready?.can.move;
 	const hide = ready?.can.hide;
+	// What the sheet offers, by the rule a row asks before giving its ⋯.
+	const asked = useMemo(() => [row], [row]);
+	const shows = useSheetActions(workspace, asked, destination)(row);
 	const action = useAction(ready);
 	const [open, setOpen] = useState<"move" | "delete" | "override" | undefined>(undefined);
 	const name = names.thing(row.kind, row.name);
 	const kind = names.kind(row.kind);
 	const here = row.from === null;
-	const override = !here && kinds?.[row.kind]?.override === true;
 	const fixedLine = useFixedLine(workspace);
 	const text = useMessageText();
 	const hiddenLine = pageOfKind?.hiddenLine === undefined ? t("hiddenOverride") : text(pageOfKind.hiddenLine);
@@ -82,7 +86,7 @@ export function ThingRowSheet({
 				: t("deleteNote")
 		: hide === undefined
 			? undefined
-			: override
+			: shows.override
 				? hiddenLine
 				: t("hideNote", from);
 	return (
@@ -102,7 +106,7 @@ export function ThingRowSheet({
 			note={note}
 			onClose={onClose}
 			onRename={
-				here && row.letIn && rename !== undefined
+				shows.rename && rename !== undefined
 					? (next, ctx) => rename.renameThing({ thing: row.thing, name: next }, ctx)
 					: undefined
 			}
@@ -111,16 +115,7 @@ export function ThingRowSheet({
 			{({ close, rename: startRename }) => (
 				<>
 					<RowList>
-						{row.letIn && destination === "settings" ? (
-							<ActionRow
-								data={{ "data-things-row-open": row.thing }}
-								Icon={SettingsIcon}
-								label={t("settings")}
-								onChoose={() => links.open({ kind: "thing", workspace, thing: row.thing }, SETTINGS)}
-								plain
-							/>
-						) : null}
-						{row.letIn && (destination === "view" || pageOfKind?.views?.length) ? (
+						{shows.open ? (
 							<ActionRow
 								data={{ "data-things-row-view": row.thing }}
 								Icon={ChevronRightIcon}
@@ -130,7 +125,7 @@ export function ThingRowSheet({
 								plain
 							/>
 						) : null}
-						{here && row.letIn && rename !== undefined ? (
+						{shows.rename ? (
 							<ActionRow
 								data={{ "data-things-row-rename": row.thing }}
 								Icon={EditIcon}
@@ -139,7 +134,7 @@ export function ThingRowSheet({
 								plain
 							/>
 						) : null}
-						{here && !row.fixed && row.letIn && move !== undefined ? (
+						{shows.move ? (
 							<ActionRow
 								data={{ "data-things-row-move": row.thing }}
 								Icon={MoveUpIcon}
@@ -148,7 +143,7 @@ export function ThingRowSheet({
 								plain
 							/>
 						) : null}
-						{override && !row.hidden ? (
+						{shows.override ? (
 							<ActionRow
 								data={{ "data-things-row-override": row.thing }}
 								Icon={EditIcon}
@@ -157,7 +152,7 @@ export function ThingRowSheet({
 								plain
 							/>
 						) : null}
-						{here && !row.fixed && move !== undefined ? (
+						{shows.remove ? (
 							<ActionRow
 								danger
 								data={{ "data-things-row-delete": row.thing }}
@@ -166,10 +161,11 @@ export function ThingRowSheet({
 								onChoose={() => setOpen("delete")}
 							/>
 						) : null}
-						{!here && hide !== undefined ? (
+						{shows.hide && hide !== undefined ? (
 							<ActionRow
 								danger
 								data={{ "data-things-row-hide": row.thing }}
+								disabled={action.pending}
 								Icon={VisibilityOffIcon}
 								label={t("hideHere")}
 								onChoose={() =>

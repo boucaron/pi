@@ -76,6 +76,7 @@ export {
 	KeyboardArrowUpIcon,
 	KeyIcon,
 	LanIcon,
+	LayersIcon,
 	LightModeIcon,
 	LinkIcon,
 	LockIcon,
@@ -268,6 +269,7 @@ export {
 	ViewHostProvider,
 	type ViewPick,
 	type WholeHold,
+	type WorkspaceConfiguration,
 	type WorkspaceDrag,
 	type WorkspaceDropTarget,
 	type WorkspaceFace,
@@ -290,12 +292,14 @@ export {
 	useKindGrouping,
 } from "../../things/kind-groups.ts";
 export {
+	type TargetNamesAnswer,
 	useAgentsPicker,
 	useAllGroups,
 	useAllInviteLinks,
 	useAllPeople,
 	useInviteLinks,
 	usePicker,
+	useTargetNames,
 } from "../../things/lists-page.ts";
 export { locatedThing } from "../../things/locate.ts";
 export { usePlaceAt } from "../../things/names.ts";
@@ -323,6 +327,7 @@ export {
 	headingOf,
 	type InterfaceHeading,
 	InterfaceHeadings,
+	isConfiguration,
 	type ThingFaceShown,
 	ThingPages,
 	thingFaceOf,
@@ -339,6 +344,9 @@ export { useOpenThing } from "../../things/use-view-order.ts";
 export { useDrawingApp } from "../../things/view-host.ts";
 export type { Access, Held, PlainAccess, Read, ReadData, StateName, ValueOf } from "./web/access.ts";
 export { type Action, type Result, useAction } from "./web/action.ts";
+export { type CodeColors, type ShownLines, useCodeColors, useWarmCodeColors } from "./web/code-colors.ts";
+export { codeLanguage } from "./web/code-language.ts";
+export { CodeLines, type CodeLinesProps, CodeText } from "./web/code-lines.ts";
 export { type Hold, useHeld, useHeldEach } from "./web/held.ts";
 export { LinkBase, useLinkHref } from "./web/links.ts";
 export { namedContext } from "./web/named.ts";

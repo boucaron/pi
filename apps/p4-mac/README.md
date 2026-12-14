@@ -90,8 +90,8 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the Windows app fol
 - No test modes: tests use only what a person or the platform has (user defaults, system settings, put back
   afterwards).
 - Tests read what the page shows through accessibility, and use real input.
-- A stand-in Pi (`TestPi.swift`, `scripts/stand-in-pi.mjs`) acts as a Pi from outside: it answers the command channel
-  and serves the host bridge's shared stand-in page.
+- A stand-in Pi (`TestPi.swift`) acts as a Pi from outside: it answers the command channel and serves the host
+  bridge's shared stand-in page.
 - Measured values are never hardcoded: the bar's height is read from the window.
 - A wait on the test's task (`until`, `Until.swift`) has no deadline of its own: Swift Testing's
   `.timeLimit(.minutes(1))` on the suites that wait bounds each test and cancels it, which records what it still waited
@@ -104,22 +104,19 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the Windows app fol
   why).
 - Every rule is mutation-checked: undo it, and a test must fail (`apps/p4/docs/testing.md`, rule 12).
 
-## Measure
+## Performance
 
 ```sh
-scripts/measure.sh        # memory and time to the page on screen, 5 launches per page (takes the screen a few minutes)
+xcodebuild test -scheme Pi -testPlan Performance -derivedDataPath build/apptests   # launch time and memory of build/Pi.app (else TEST_RUNNER_PI_APP=<app>)
 ```
 
-It builds the Release app and measures it on the stand-in page from a stand-in Pi (`scripts/stand-in-pi.mjs`, which
-serves the host bridge's shared stand-in page, a top bar and its values: the app's own budget; measurements before
-ERNDL-1474 had a blank page with only the bridge's handshake and are not directly comparable) and on p4's page from this
-checkout, as ERNDL-1084 decided ("How it is measured"): phys_footprint of the app and the WebKit processes it started,
-once settled; the page processes' memory by category; and the time from the process's start to the window's log line
-"window: shown". Each page's first launch is printed apart and counts for no median: the stand-in page's is a cold start
-when the run follows a restart (p4's page comes after it, warm). The Mac should be otherwise idle. A run that succeeded
-removes its two Pis and their data stores in the app's WebKit data; a failed one keeps them for their logs and says
-where. Interrupted (Ctrl-C), it quits the instance it launched, also one being launched, and puts the window's saved
-frames back; `scripts/test-measure-interrupts.sh` checks that without the screen (`scripts/test-scripts.sh` runs it).
+It needs `build/Pi.app` (`scripts/package-app.sh`) or the app `TEST_RUNNER_PI_APP` names, and an idle Mac. The plan
+runs only `testLaunchPerformance()` of `AppTests/LaunchTests.swift`, which says how it runs; the `PackagedApp` plan
+runs only the start test beside it. XCTest prints each metric's average, relative standard deviation and values over 5
+launches that attach to a running Pi: `Duration (ApplicationFirstFramePresentationResponsive)` ends when the app
+answers events, before the page is shown; `Memory Physical` and `Memory Peak Physical` (kB) are the app's process
+alone, read as the page is first shown, not once settled. The page's memory (WebKit's processes) is not measured here.
+Until the page-shown signpost comes, the start test prints one page-shown time for a launch that attaches.
 
 ## Package
 
