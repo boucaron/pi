@@ -31,7 +31,8 @@ steps do not, and the child gets one focused instruction instead of the parent's
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
   shows what it is doing, in order — `~ thinking …` for its thinking, `. bash find src …` while a tool
   runs, then its output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text
-  it is writing. A second round adds a `turn 2` header. The panel keeps the last 12 lines. None of this
+  it is writing. A second round adds a `turn 2` header. The panel shows at most 10 lines, newest at the
+  bottom, with `... N earlier` on top once older lines scroll off. None of this
   enters the parent session — the widget is display state and is cleared when the child finishes.
   With `hasUI: false` (print mode) the widget is skipped entirely.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child

@@ -407,6 +407,89 @@ describe("delegate example extension", () => {
 			expect(shown.some((line) => line.startsWith("v bash") && line.endsWith("(1.5s)"))).toBe(true);
 		});
 
+		it("keeps the panel within the lines the TUI shows, newest last", async () => {
+			const setWidget = vi.fn();
+			// Fourteen calls: more than the nine body lines the panel keeps, so the earliest scroll off.
+			const events = Array.from({ length: 14 }, (_, index) => [
+				{
+					type: "tool_execution_start",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					args: { command: `cmd-${index}` },
+				},
+				{
+					type: "tool_execution_end",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					isError: false,
+					durationMs: 100,
+				},
+			]).flat();
+			stubChild({ text: "answer", events });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			const snapshots = setWidget.mock.calls.flatMap((call) => {
+				const lines = call[1] as string[] | undefined;
+				return lines ? [lines] : [];
+			});
+			// The TUI keeps ten lines and prints its own "... (widget truncated)" past that, so staying at ten
+			// is what keeps the newest line on screen instead of the oldest.
+			for (const snapshot of snapshots) expect(snapshot.length).toBeLessThanOrEqual(10);
+
+			const last = snapshots.at(-1) ?? [];
+			expect(last).toHaveLength(10);
+			expect(last[0]).toBe("... 5 earlier");
+			expect(last.at(-1)).toContain("cmd-13");
+			expect(last.some((line) => line.includes("cmd-0"))).toBe(false);
+		});
+
+		it("counts what scrolled off as the child works", async () => {
+			const setWidget = vi.fn();
+			const events = Array.from({ length: 12 }, (_, index) => [
+				{
+					type: "tool_execution_start",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					args: { command: `cmd-${index}` },
+				},
+				{
+					type: "tool_execution_end",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					isError: false,
+					durationMs: 100,
+				},
+			]).flat();
+			stubChild({ text: "answer", events });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			const markers = [
+				...new Set(
+					setWidget.mock.calls.flatMap((call) => {
+						const first = (call[1] as string[] | undefined)?.[0];
+						return first?.startsWith("... ") ? [first] : [];
+					}),
+				),
+			];
+			// One marker line appears once the tenth line arrives, and its count is the number dropped. Each
+			// state is drawn twice, once when the call starts and once when it finishes, so duplicates collapse.
+			expect(markers).toEqual(["... 1 earlier", "... 2 earlier", "... 3 earlier"]);
+		});
+
 		it("clears the widget once the child finishes", async () => {
 			const setWidget = vi.fn();
 			stubChild({ text: "answer", events: toolEvents("src/b.ts") });
