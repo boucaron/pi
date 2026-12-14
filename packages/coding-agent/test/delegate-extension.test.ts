@@ -100,7 +100,12 @@ function createCommandContext(
 
 function createContext(
 	sessionManager: object,
-	ui: { hasUI: boolean; setWidget: (key: string, lines?: string[] | undefined) => void } = {
+	ui: {
+		hasUI: boolean;
+		setWidget: (key: string, lines?: string[] | undefined) => void;
+		/** Omitted where a test does not care about the footer label. */
+		setStatus?: (key: string, text?: string | undefined) => void;
+	} = {
 		hasUI: false,
 		setWidget: () => {},
 	},
@@ -108,7 +113,7 @@ function createContext(
 	return {
 		cwd: "/tmp",
 		hasUI: ui.hasUI,
-		ui,
+		ui: { setStatus: () => {}, ...ui },
 		sessionManager,
 		model: { provider: "faux", id: "faux-model" },
 		thinkingLevel: "high",
@@ -415,6 +420,36 @@ describe("delegate example extension", () => {
 			);
 
 			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
+		});
+
+		it("shows the task and the child depth in the footer status", async () => {
+			const setStatus = vi.fn();
+			stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "count the TypeScript files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(setStatus.mock.calls.at(0)).toEqual(["delegate", "delegate: count the TypeScript files (L1)"]);
+		});
+
+		it("clears the footer status once the child finishes", async () => {
+			const setStatus = vi.fn();
+			stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "count the TypeScript files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(setStatus.mock.calls.at(-1)).toEqual(["delegate", undefined]);
 		});
 
 		/** Widget snapshots, skipping the final clear (which passes undefined). */
