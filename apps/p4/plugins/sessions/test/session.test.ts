@@ -8,7 +8,7 @@
 // parent, under the rule for a thing from above: a project's Editor uses Pi's This device); a session's own agents
 // have every Editor tick in it but neither hide nor configure what comes down (Defaults: agents at Admin), which a
 // setup agent (Admin above, its own session made Private) does (ERNDL-1503), its Override here of Defaults in a place
-// that holds workspaces, never in a session (they shape only sessions made below their place, `appliesBelow`); the
+// that holds workspaces, never in a session (they shape only sessions made below their place, `appliesOnlyBelow`); the
 // defaults kind's ticks (Read, Edit including Read) and its one thing in Pi, fixed there; the make's name kept on A's
 // row as the session's stand-in when the form asks its first message to name it (ERNDL-1593).
 
@@ -35,7 +35,7 @@ import {
 } from "@earendil-works/p4/v1";
 import { type MachineId, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
-import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
+import { ModelProviderV2 } from "@earendil-works/p4/v1/providers";
 import { callerKey, OneThing, Things } from "@earendil-works/p4/v1/server";
 import { MachineHosts } from "@earendil-works/p4/v1/server/environments";
 import {
@@ -173,7 +173,7 @@ describe("making a session", () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(
 			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
-			ModelProviderV1,
+			ModelProviderV2,
 		);
 		const MODEL = { provider, model: ids.model("faux-1"), thinking: "medium" } as const;
 		await piDefaults({ model: MODEL, location: null, shared: true, opensWith: null });
@@ -187,7 +187,7 @@ describe("making a session", () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(
 			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
-			ModelProviderV1,
+			ModelProviderV2,
 		);
 		const far = { provider, model: ids.model("faux-1"), thinking: "medium" } as const;
 		const near = { provider, model: ids.model("faux-thinking"), thinking: "low" } as const;
@@ -223,7 +223,7 @@ describe("making a session", () => {
 		const ann = await s.n.person("Ann");
 		const provider = ids.thing(
 			await testModelProvider({ host: s.n.host }, { workspace: s.n.pi, by: ann }, context),
-			ModelProviderV1,
+			ModelProviderV2,
 		);
 		const rows = async () => (await s.store.agents.all.page({}, 100, context)).items.length;
 		const before = await rows();
@@ -389,10 +389,17 @@ describe("where a session starts (R41)", () => {
 		assert.deepEqual((await rowOf(unusable))?.location, { machine: device, folder: s.home });
 	});
 
-	it("server code: the given location as it is; else the preset if its machine still exists; else This device's home", async () => {
+	it("server code: the given location placed; else the preset if its machine still exists; else This device's home", async () => {
 		const { box, device } = await machines();
-		const given = { machine: ids.thing("elsewhere", MachineV1), folder: ids.folder("/given") };
-		assert.deepEqual((await rowOf(await s.session("Given", { location: given })))?.location, given);
+		const folder = await s.folder("/given");
+		// As server code may type it: the machine places it (its spelling, `.` and the trailing `/` gone).
+		const given = { machine: device, folder: `${folder}/./` };
+		assert.deepEqual((await rowOf(await s.session("Given", { location: given })))?.location, {
+			machine: device,
+			folder,
+		});
+		const elsewhere = { machine: ids.thing("elsewhere", MachineV1), folder };
+		await refused(s.session("Elsewhere", { location: elsewhere }), "invalid", "notHere");
 		const preset = { machine: box, folder: ids.folder("/preset") };
 		await piDefaults({ model: null, location: preset, shared: true, opensWith: null });
 		assert.deepEqual((await rowOf(await s.session("Preset")))?.location, preset);

@@ -16,7 +16,7 @@ p4 stop            stop it; returns once it is gone (after --wait seconds, at le
 p4 restart         stop, then start in the background
 p4 apply           build the plugins changed since the start or the last apply, roll them out, and name the
                    base files changed since the start ("restart needed": `p4 restart` applies them)
-p4 list            the Pis on this machine and their state
+p4 list            the Pis on this machine and their state (--json: as one JSON object, for the apps that read it)
 p4 paths           where the Pi keeps its files (--json: as one JSON object)
 ```
 
@@ -48,7 +48,7 @@ it such a data directory is refused). Every Pi but the default takes a free port
 (`pi.json`). `--port <n>` names the port for one start.
 
 A session that names no folder works in This device's home folder: the server user's home (`os.homedir()`, so `$HOME`
-on POSIX systems).
+on POSIX systems, `%USERPROFILE%` on Windows). Folders keep their machine's spelling (`/home/anna`, `C:\Users\anna`).
 
 A Pi of the earlier layout (`~/.pi/p4/<name>`) is not moved for you: stop it, then move `pi.json` and `plugins/` to its
 config directory, `logs/` to its state directory, the vault's key folders (`~/.pi/p4/.<name>.secrets-key-*`) beside
@@ -138,9 +138,9 @@ first apply; a release records none, its code changes by an upgrade).
   them with their status, and the entries not loaded with why; for both, a server whose tools are still coming is
   listed as connecting, and a script's call to one waits for it); `radius`
   (the Pi's one sign-in to Radius by browser or device code, Settings → Radius, `RadiusAccess`; separate switches
-  for the linked model provider and MCP server, both using that sign-in; standalone Radius model providers sign in
-  independently; the Radius machines, synced from the owner's machines at Radius; remote access, this Pi opened through
-  Radius by its owner, once switched on; the forward
+  for Radius's models, a model provider kind of the plugin's own, and its MCP server, both using that sign-in;
+  Radius model providers with their own sign-in sign in independently; the Radius machines, synced from the owner's
+  machines at Radius; remote access, this Pi opened through Radius by its owner, once switched on; the forward
   carriers of This device, its forwards kept in the plugin's store and carried on that link, and of the Radius
   machines); `ports` (port forwards: a program on a port of a machine reached at an address of its own, private to the
   owner or public; the carriers registry by machine kind, which knows no relay); `providers`
@@ -151,7 +151,7 @@ first apply; a release records none, its code changes by an upgrade).
   custodian); `backup` (backup targets, uploads, restore);
   `layout` (the pane grid); `preferences` (versioned personal values and contributed editors); `chrome` (the page's
   frame, the app switcher and the app tiles, `/me`, personal appearance and language); `home` (the home app: a
-  fresh Pi's home, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop
+  fresh Pi's home, the Pi Roam intro, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop
   apps and the Radius shell, the script a page with no sign-in runs to tell its host, `signed-out.ts`, and the fixture
   every host's tests load, `spec/fixture/`); `coding` (the coding app and its workspace kinds);
   `translations-de` (German catalogs for the built-in plugins).

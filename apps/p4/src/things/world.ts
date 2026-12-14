@@ -97,6 +97,7 @@ import {
 	thingsView,
 	workspacesView,
 } from "./target-names-view.ts";
+import type { WorkspaceActivity } from "./workspace.ts";
 import { type AskedSource, type RowKey, RowsSource, type Shows, sorted, ValueSource } from "./world-rows.ts";
 import type { Ref, ViewerState } from "./world-view.ts";
 import { type ViewHold, Views } from "./world-views.ts";
@@ -518,7 +519,16 @@ export class World {
 		for (const view of this.#groupViews) this.#askGroup(view, true);
 		for (const list of this.#lists) this.#askList(list);
 		for (const view of this.#targetNames) this.#askTargetWhole(view);
+		this.#rolePlacesRecataloged();
 		this.views.redeclared();
+	}
+
+	/**
+	 * The summaries in use of `kinds` changed (judged at a registry change or before a write that publishes the first
+	 * summary of a new form): the followers of their workspaces' row facts told them anew, migrated.
+	 */
+	summariesChanged(kinds: readonly KindName[]): void {
+		this.#infos.resummarized(kinds);
 	}
 
 	/**
@@ -529,7 +539,6 @@ export class World {
 	 */
 	catalogChanged(summaries: readonly KindName[]): void {
 		const next = this.#makeCatalog();
-		this.#infos.resummarized(summaries);
 		if (this.#catalog !== undefined && sameCatalog(this.#catalog, next)) {
 			this.views.redeclaredFor(summaries);
 			return;
@@ -537,7 +546,13 @@ export class World {
 		this.#catalog = next;
 		for (const view of this.#views) this.#ask(view);
 		for (const list of this.#lists) this.#askList(list);
+		this.#rolePlacesRecataloged();
 		this.views.redeclared();
+	}
+
+	/** The `RolePlaces` views the catalog decides, built again over the catalog in use now (their roots stay). */
+	#rolePlacesRecataloged(): void {
+		for (const view of this.#rolePlaces) view.catalogChanged(this.#context);
 	}
 
 	/**
@@ -595,7 +610,20 @@ export class World {
 		observer: FollowObserver<unknown>,
 	): Promise<FollowAttachment<LineInfo | null> | undefined> {
 		if (!this.open) return undefined;
-		return this.#infos.attach(this.#resolved(workspace), observer);
+		return this.#infos.attachInfo(this.#resolved(workspace), observer);
+	}
+
+	/**
+	 * Attaches `observer` to workspace `workspace`'s (`""`: Pi) row facts as `Workspace.activity` shows them
+	 * (`line-infos.ts`): answers them now (`null`: no such live workspace), and tells each change in the commit that made
+	 * it; `undefined` once closed.
+	 */
+	async attachActivity(
+		workspace: WorkspaceId,
+		observer: FollowObserver<unknown>,
+	): Promise<FollowAttachment<WorkspaceActivity | null> | undefined> {
+		if (!this.open) return undefined;
+		return this.#infos.attachActivity(this.#resolved(workspace), observer);
 	}
 
 	/**

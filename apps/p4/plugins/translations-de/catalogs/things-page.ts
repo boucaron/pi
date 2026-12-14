@@ -4,7 +4,6 @@ import { formatTime, type MessagesOf, type Translation } from "@earendil-works/p
 import type { messages as page } from "@earendil-works/p4/v1/things";
 
 const UNTIL: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
-const DAY_MONTH: Intl.DateTimeFormatOptions = { day: "numeric", month: "short" };
 
 export const catalog = {
 	namespace: "pi.things.page",
@@ -23,6 +22,7 @@ export const catalog = {
 		setHere: "hier festgelegt",
 		fromNamed: (name: string) => `aus ${name}`,
 		fromAbove: "geerbt",
+		notInEffect: "nicht wirksam",
 		showsThings: "Dinge erben",
 		showsThingsLine: (place: string) => `Aus: Nichts aus ${place} wird hier geerbt.`,
 		searchPeople: "Personen und Agenten suchen",
@@ -83,8 +83,8 @@ export const catalog = {
 		party: "Wer",
 		inviteTitle: (name: string) => `Zu ${name} einladen`,
 		inviteNoteLabel: "Notiz",
-		inviteNotePlaceholder: "für Leo",
-		inviteNoteLine: "Nur für dich; die Eingeladenen wählen ihren eigenen Namen.",
+		inviteNotePlaceholder: "Leo",
+		inviteNoteLine: "Die Eingeladenen sehen sie als Namensvorschlag, die Admins hier als Namen des Links.",
 		usesOne: "Einmalig",
 		expiresIn: "Gültig für",
 		days: (count: number) => (count === 1 ? "1 Tag" : `${count} Tage`),
@@ -135,11 +135,7 @@ export const catalog = {
 		linkUsed: (used: number, uses: number) => `${used} von ${uses}`,
 		linkUnlimited: "unbegrenzt",
 		linkUsedUnlimited: (used: number) => `${used} von unbegrenzt`,
-		linkExpiresHours: (hours: number) =>
-			hours === 1 ? "läuft innerhalb einer Stunde ab" : `läuft in ${hours} Stunden ab`,
-		linkExpiresTomorrow: "läuft morgen ab",
-		linkExpiresDays: (days: number) => (days === 1 ? "läuft in 1 Tag ab" : `läuft in ${days} Tagen ab`),
-		linkExpiresOn: (at: number) => `läuft am ${formatTime(at, DAY_MONTH)} ab`,
+		linkExpiresOn: (at: number) => `läuft am ${formatTime(at, UNTIL)} ab`,
 		linkSheetLine: (target: string) => `Einladungslink · ${target}`,
 		linkPointsTo: "Führt zu",
 		linkExpires: "Läuft ab",
@@ -156,9 +152,10 @@ export const catalog = {
 			count === 1
 				? "Auch die Person entfernen, die darüber beigetreten ist?"
 				: `Auch die ${count} Personen entfernen, die darüber beigetreten sind?`,
-		revokePeopleLine: (names: string) => `Die durch den Link erhaltene Rolle entfällt für ${names}.`,
+		revokePeopleLine: (names: string) =>
+			`Für ${names} entfällt nur, was dieser Link gegeben hat: eine Rolle, die sie sonst haben, bleibt.`,
 		revokePeopleGroupLine: (names: string, group: string) =>
-			`Die durch den Link erhaltene Rolle und die Mitgliedschaft in ${group} entfallen für ${names}.`,
+			`Für ${names} entfällt nur, was dieser Link gegeben hat (seine Rolle, die Mitgliedschaft in ${group}): was sie sonst haben, bleibt.`,
 		revokeGoesLine: (names: string, count: number) =>
 			`${names} ${count === 1 ? "ist" : "sind"} nur über diesen Link beigetreten und ${count === 1 ? "wird" : "werden"} aus diesem Pi entfernt. Die Anmeldungen werden beendet.`,
 		open: "Öffnen",
@@ -235,6 +232,8 @@ export const catalog = {
 		removeFromGroup: (group: string) => `Aus ${group} entfernen`,
 		removeMemberNote: (name: string, group: string) =>
 			`Entfernt ${name} aus ${group}; die Person behält ihre Rechte an anderen Orten.`,
+		removeMemberKeptNote: (name: string, group: string) =>
+			`Nimmt die von Hand hinzugefügte Mitgliedschaft heraus; ${name} bleibt über eine andere Quelle in ${group}.`,
 		memberNoPage: "Die Seite dieser Person öffnet sich an einem Ort, den du mit ihr teilst.",
 		usedIn: "Verwendet in",
 		roleInPlace: (place: string) => `Rolle in ${place}`,

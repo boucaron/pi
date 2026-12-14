@@ -55,15 +55,12 @@ import {
 	useLinks,
 	useLocate,
 	useMessages,
-	useMessageText,
 	useNames,
 	useRegistry,
 	useThingFaces,
 	useWatch,
 	useWorkspace,
-	WorkspacePages,
 } from "@earendil-works/p4/v1/web";
-import { PANE_OPENS } from "@earendil-works/p4/v1/web/layout";
 import { type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SettingsNavigation, ThingTitleScope, useThingTitleScope } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
@@ -72,10 +69,10 @@ import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-c
 import { page } from "./page-messages.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
+import { useFixedLine } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { Name } from "./thing-title.tsx";
 import { useRenameStart } from "./title-scope.ts";
-import { INFO } from "./workspace-info.ts";
 
 /** Thing `thing` as seen from `workspace`, its Manage rows those `manage` names (see the file's head). */
 export function ThingSettings({
@@ -146,10 +143,10 @@ function FaceRows({
 			data-things-thing-settings={here ? "here" : "above"}
 			ref={root}
 		>
-			{/* Awaited as a part is: the face shows whole, the way up included (it reads the place's info). */}
+			{/* The way up, named from the face's path: nothing to wait for. */}
 			{navigation === "parent" ? (
-				<div className={styles.part} data-things-awaits="">
-					<SettingsUp to={workspace} />
+				<div className={styles.part}>
+					<SettingsUp to={path.at(-1)} />
 				</div>
 			) : null}
 			{titled === "host" ? (
@@ -296,12 +293,12 @@ function FromLine({
 	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
 	const kinds = useKindsData(["kinds"])?.kinds;
 	const links = useLinks();
-	const action = useAction();
+	const action = useAction(hide);
 	const [overriding, setOverriding] = useState(false);
 	const kind = kinds?.[row.kind];
 	if (kind === undefined || row.from === null) return null;
 	const place = placeName(path, row.from, names);
-	// Override here only where `makes` offers the kind (none in a session for session defaults, `appliesBelow`).
+	// Override here only where `makes` offers the kind (none in a session for session defaults, `appliesOnlyBelow`).
 	const overrideLine = kind.override && !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });
 	const home = <EditWhereItLives from={row.from} thing={row.thing} />;
 	if (!overrideLine && hide === undefined)
@@ -440,7 +437,7 @@ function Manage({
 							rename === undefined
 								? undefined
 								: (next) =>
-										action.run((ctx) =>
+										action.overlap((ctx) =>
 											rename.setView(
 												{ thing: row.thing, view: next?.kind === "view" ? next.view : null },
 												ctx,
@@ -453,7 +450,7 @@ function Manage({
 				) : null}
 				{moves ? (
 					<ActionRow
-						data={{ ...PANE_OPENS, "data-things-move-open": "" }}
+						data={{ "data-things-move-open": "" }}
 						label={t("moveOpen")}
 						onChoose={() => setOpen("move")}
 						plain
@@ -462,7 +459,7 @@ function Manage({
 				{deletes ? (
 					<ActionRow
 						danger
-						data={{ ...PANE_OPENS, "data-things-delete": "" }}
+						data={{ "data-things-delete": "" }}
 						label={t("delete")}
 						onChoose={() => setOpen("delete")}
 					/>
@@ -490,23 +487,13 @@ function Manage({
 	);
 }
 
-/**
- * Why a fixed thing has no Move or Delete (target §8, "Things a workspace is made with"): one line under the head, no
- * Manage heading over it, worded by the kind of `workspace`, the workspace it belongs to (`workspacePage`'s
- * `fixedLine`), else the things layer's generic one; nothing until that kind is known, so the line never changes its
- * words.
- */
+/** Why a fixed thing has no Move or Delete (`useFixedLine`): one line under the head, no Manage heading over it. */
 function FixedLine({ workspace }: { readonly workspace: WorkspaceId }) {
-	const { t } = useMessages(page);
-	const text = useMessageText();
-	const pages = useRegistry(WorkspacePages);
-	const held = useWorkspace(workspace, INFO);
-	const info = held.kind === "ready" ? held.held.data.info : undefined;
-	if (info === undefined || pages === undefined) return null;
-	const line = pages.get(info.kind)?.value.fixedLine;
+	const fixed = useFixedLine(workspace);
+	if (fixed === undefined) return null;
 	return (
-		<RowNote data={{ "data-things-fixed-line": info.kind }} Icon={LockIcon}>
-			{line === undefined ? t("fixedLine") : text(line)}
+		<RowNote data={{ "data-things-fixed-line": fixed.kind }} Icon={LockIcon}>
+			{fixed.line}
 		</RowNote>
 	);
 }

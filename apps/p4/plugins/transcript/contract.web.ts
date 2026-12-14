@@ -48,7 +48,7 @@ import {
 	useHostedRoute,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
-import type { MentionChip } from "@earendil-works/p4/v1/web/mentions";
+import type { Found, MentionChip } from "@earendil-works/p4/v1/web/mentions";
 import { type ComponentType, createElement, type ReactNode, type Ref, type RefObject, useContext } from "react";
 import { transcriptPlugin } from "./plugin.ts";
 import { transcriptWeb } from "./web-plugin.ts";
@@ -194,11 +194,17 @@ export type ComposerHandle = {
 	 * one for its place): a drop zone around it (`AttachDrop`) then shows nothing.
 	 */
 	readonly attach?: ((files: readonly File[]) => void) | undefined;
+	/**
+	 * Inserts `value` at the caret (after any selected text), as a composer button's `insert` does (a person's insert,
+	 * spaced where the text needs it), and focuses the text after it, but on a touch screen: mentions dropped on the
+	 * view (`AttachDrop`).
+	 */
+	readonly insert: (value: string | readonly ComposerSegment[]) => void;
 };
 
 /**
- * What a drop zone takes: the composer the files go to (its handle, read when files are dragged over), and what it
- * covers: the conversation's view, its transcript and its composer.
+ * What a drop zone takes: the composer the files and mentions go to (its handle, read when they are dragged over),
+ * and what it covers: the conversation's view, its transcript and its composer.
  */
 export type AttachDropProps = {
 	readonly to: RefObject<ComposerHandle | null>;
@@ -209,7 +215,9 @@ export type AttachDropProps = {
  * The conversation's view as a drop zone for files (Max's Composer spec, "Files dragged over the view"): while files
  * are dragged over it and its composer can attach (`ComposerHandle.attach`), a scrim over it with "Drop files to
  * attach" in a dashed outline; dropped, they go to the composer at its caret (dropped on the field, Elanor's own drop
- * takes them). Dragged text shows nothing. It lays its children out as a column filling its place (`data-attach-drop`).
+ * takes them). Mentions dragged from this page's origin (`dragMentions`, a file's row in the Files pane) show "Drop to
+ * mention" the same way and go in as chips at the caret, also dropped on the field. Dragged text shows nothing. It lays
+ * its children out as a column filling its place (`data-attach-drop`).
  */
 export const AttachDrop = transcriptWeb.component<AttachDropProps>("attach-drop");
 
@@ -306,7 +314,10 @@ export function entryRenderer<D extends JsonValue>(
 /** A tool call's state: live from Durable's slots, then from its result entry. */
 export type CallStatus = "pending" | "running" | "parked" | "done" | "error" | "interrupted" | "cancelled";
 
-/** A call's arguments: whole, or only a cut text (a settled script keeps its nested calls' arguments cut). */
+/**
+ * A call's arguments: whole, or only a cut text (a settled script keeps its nested calls' arguments cut): never a JSON
+ * object, as the whole arguments are whenever they parse as one.
+ */
 export type CardArgs =
 	| { readonly kind: "object"; readonly value: JsonObject }
 	| { readonly kind: "cut"; readonly text: string };
@@ -615,8 +626,9 @@ export type SideOpenOptions = { readonly focus?: boolean };
 
 /**
  * What a session area offers what it shows: open a view in it, a side entry by its token at `value` (none: where it
- * was, else its start), or a thing by its id (where it lives is resolved, `ThingPlace`). A view open already stays
- * where it is; else it goes as a tab into the pane that last took a view other than the transcript, else beside the
+ * was, else its start), or a thing by its id (seen where it lives, `ThingPlace`, where the reader's `Locate` there lets
+ * them in; else from the session where its `Locate` does; a hidden row never counts). A view open already stays where
+ * it is; else it goes as a tab into the pane that last took a view other than the transcript, else beside the
  * transcript (a split to its right the first time).
  */
 export type SessionSide = {
@@ -710,12 +722,13 @@ export type TextSourceProps = {
 	readonly query: string;
 	readonly where: MentionWhere;
 	readonly scope: MentionScope;
-	/** Called per query; a later report for the same query replaces the earlier. Keeps its identity. */
-	readonly report: (found: {
-		readonly query: string;
-		readonly items: readonly TextItem[];
-		readonly done: boolean;
-	}) => void;
+	/**
+	 * Called per query; a later report for the same query replaces the earlier. Keeps its identity. `Found`'s report
+	 * (its `error`: why the search failed, said instead of "Nothing found"), with plain items.
+	 */
+	readonly report: (
+		found: Pick<Found<JsonValue>, "query" | "done" | "error"> & { readonly items: readonly TextItem[] },
+	) => void;
 };
 
 /** A plain completion: what the list shows of it, its rank (`rankLabel`'s scale), and the text a pick inserts. */

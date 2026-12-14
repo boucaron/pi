@@ -54,7 +54,9 @@ registration unchanged (a reload of its plugin refuses the make), the tree's rul
 the commit. A refusal or a `making` throw runs `deleted` for every part whose `making` started. `made` waits while
 the kind's plugin is away or its code can't read the stored input, and retries with backoff (`madePending` shows
 attempts and the last error). `makes.ts` computes offers from each kind's `make` and the caller's rung; `one.ts` makes a
-kind's seeded thing in Pi through the same path.
+kind's seeded thing in Pi through the same path. A server make (`Things.make`, `makeThing`) can set `fixed: true` for a
+new thing directly in Pi, without a `key` (`store.ts`). `make.ts` writes the mark in the first commit, so Move and Delete
+already refuse it before the make answers.
 
 **Keyed makes** (`keyed-make.ts`): server code keeping a thing that mirrors something outside p4 (the Radius plugin's
 model provider, a Radius machine) passes `key` to `makeThing`; the id derives from it (`thingIdFor`: a UUIDv5 of Pi's
@@ -107,7 +109,7 @@ choices naming a lost thing, and flags archived lines below with one index seek 
 | Computed lists | `world-rows.ts`, `list-rows.ts`, `picker.ts`, `invite-links.ts`, `located.ts` | Whole lists (things, managed, the share list, invite links, picker) and keyed values (`Locate`). Asked again whole when access may have changed, patched by key when only a shown field or label changed |
 | Open views | `world-views.ts`, `world-view.ts`, `selection-spec.ts`, `expiries.ts` | Selections (a person's or the server's), `Workspace.children`, descendants: one sorted array of cached records per spec and frame, shared, settled per commit; rows held through a time window re-checked as it ends (one timer queue, the World's clock) |
 | Presence paths | `presence-paths.ts`, `list-watches.ts` | Each reader's workspaces on a path to presence: inert ancestors and children read it |
-| Lines | `line-infos.ts` | `Workspace.info` per held workspace |
+| Lines | `line-infos.ts` | `Workspace.info` and `Workspace.activity` per held workspace: two followers over one cached line, each told only a change of its part (a turn's facts reach no `info` follower) |
 | Archive lists | `archived-lists.ts`, `list-watches.ts` | Read from the store, only while open: the archived lines by path, each seek starting past the subtree of the last row a restore brings back; one statement for the reader's role rows at the rows and the rows naming their agents, a page at a time (a restore can make a session Private) |
 | Locate | `located.ts`, `locate.ts` | Path rows plus the target's row, O(depth); one identical `denied` for every case no list shows |
 | Names by id | `target-names.ts`, `target-names-view.ts` | `TargetNames`: a chunk of workspace or thing ids named for one caller, by the rules `Workspace`'s admission (`ownRole`, the paths to presence) and `ThingPlace` (`placedOf`) read, O(depth) a row (lines by key, nothing a workspace holds); the page's chunks `target-chunks.ts`; asked whole by a role row or the groups of its asker, patched by key by a line at, above or below an id, a thing's rename or move |
@@ -122,8 +124,8 @@ change that can't reach a watcher touches nothing.
 reference is held in exist (Pi's alias `PI_WORKSPACE` always), then is denied; anyone else gets their answer from
 `Gives`, else `notGiven`, or `catchingUp` while the answer was read at another contract version (right after a reload
 of the kind's plugin). `thing-server.ts` serves a kind's object with it and its `accepts`.
-`Workspace` admits present, inert (on a path to presence: `info` without facts, `children` toward it, nothing else) or
-denied.
+`Workspace` admits present, inert (on a path to presence: the inert `info`, `children` toward it, nothing else: no
+`makes`, no `activity`) or denied.
 
 **The page's data side** (browser, through `/v1/web`; rendering is [page.md](page.md)'s):
 
@@ -146,7 +148,7 @@ denied.
 | A thing from above is missing at a place, or reads hidden | `rules.ts` `accessHere` (its switch there, else the place's default; one of an `override` kind hidden there hides that kind from above, but one shown there by its own switch), `list-rows.ts` `hiddenOf` (a Hide holder's hidden rows) |
 | A list misses a row, or a row doesn't update | `list-rows.ts` (the row rules: hidden, bare, from), `world.ts` `apply` and `#askLists` (what asks or patches it), `world-rows.ts` (splices), `caches.ts` (what is in memory: live rows, listed columns) |
 | A Selection's rows or order | `selection-spec.ts`, `world-view.ts` (order fields, settle); a row that stays past its window: `expiries.ts` |
-| A make is refused | `make.ts`, `requires.ts`, `makes.ts` (the offer), `tree.ts` refusal functions |
+| A make or a move is refused | `make.ts` (`prepareThings` for the things a workspace is made with), `requires.ts`, `makes.ts` (the offer: `make`, an `override` kind's one here, `appliesOnlyBelow`), `tree.ts` refusal functions (`oneHere`, `belowRefusal`) |
 | A `made` hook never ran or keeps failing | `pending-makes.ts`; `Things.madePending` |
 | A keyed make hangs, or a kept thing's id changed | `keyed-make.ts` (the wait: `keyed-waits`, the id's runs in `running`); the thing made without `key` |
 | A `deleted` or `workspaceGone` hook | `lifecycle.ts`, `removal.ts`, `jobs.ts`; a kind's thing values (their owners, `ThingValueWriters`, their retirement after `deleted`): `thing-value.ts` |

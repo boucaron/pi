@@ -37,6 +37,12 @@
 	overflow-wrap: anywhere;
 }
 
+.muted,
+.thought {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
 /* How a call failed, at the end of its title's line. */
 .failure {
 	color: var(--semantic-color-text-negative);

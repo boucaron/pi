@@ -26,7 +26,7 @@ export const catalog = {
 		signOut: "Von Radius abmelden",
 		signOutTitle: "Dieses Pi von Radius abmelden?",
 		signOutHint:
-			"Bis du dich wieder anmeldest, kannst du verknüpfte Radius-Modelle, Werkzeuge, Rechner und den Fernzugriff nicht nutzen. Separat angemeldete Modellanbieter bleiben angemeldet.",
+			"Bis du dich wieder anmeldest, kannst du Radius-Modelle, Werkzeuge, Rechner und den Fernzugriff nicht nutzen. Separat angemeldete Modellanbieter bleiben angemeldet.",
 		signOutConfirm: "Abmelden",
 		setupTitle: "Radius",
 		setupWhy: "Öffne dieses Pi von überall, mit Radius-Modellen, deinen Rechnern und Sicherungen.",
@@ -46,7 +46,8 @@ export const catalog = {
 		copy: "Kopieren",
 		copyCommand: "Befehl kopieren",
 		ownerOnly: "Nur ein Eigentümer dieses Pi kann es bei Radius anmelden.",
-		ownerOnlyMachines: "Nur ein Eigentümer dieses Pi kann ändern, welche Radius-Rechner in Pi erscheinen.",
+		ownerOnlyMachines:
+			"Nur ein Eigentümer dieses Pi kann Rechner bei Radius hinzufügen oder ändern, welche davon in Pi erscheinen.",
 		notSignedIn:
 			"Dieses Pi ist nicht bei Radius angemeldet. Ein Eigentümer meldet es unter Einstellungen → Radius an.",
 		accountFailed:
@@ -62,6 +63,11 @@ export const catalog = {
 		modelsHint:
 			"Fügt einen Modellanbieter hinzu, der diese Anmeldung nutzt. Wenn du ihn löschst, schaltet sich diese Option aus. Wenn du die Option ausschaltest, wird nur dieser Anbieter entfernt.",
 		ownerOnlyModels: "Nur ein Eigentümer dieses Pi kann Radius-Modelle ein- oder ausschalten.",
+		modelsTitle: "Radius-Modelle",
+		modelsSignedIn: "Über Global → Radius angemeldet",
+		modelsSignedOut: "Global → Radius braucht eine Anmeldung",
+		modelsSignIn: "Radius-Modelle nutzen die Anmeldung dieses Pi: Melde es unter Global → Radius an.",
+		modelsUnlisted: "Die Radius-Modelle lassen sich gerade nicht auflisten.",
 		toolsSwitch: "Radius-Werkzeuge zu Pi hinzufügen",
 		toolsHint:
 			"Ein MCP-Server namens radius erscheint in Pi, solange dieses Pi bei Radius angemeldet ist, damit Agenten die Werkzeuge von Radius verwenden können. Wenn du ihn in Pi löschst, wird dies ausgeschaltet. Wenn du dies ausschaltest, wird er gelöscht.",

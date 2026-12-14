@@ -11,6 +11,9 @@ const KEYED = "test/things/keyed-make.test.ts";
 /** The children, inert ancestors and paths to presence held through `Workspace` (ERNDL-1410). */
 const WORKSPACE_OBJECT = "test/things/workspace-object.test.ts";
 
+/** A restore under way: the things layer takes no change (`restores.ts`, page audit Q6). */
+const RESTORES = "test/things/restores.test.ts";
+
 /** The page hooks' identity: each the same answer while nothing changed, the next one when something did. */
 const IDENTITY = "test/hook-identity.test.ts";
 
@@ -69,28 +72,60 @@ export {
 }
 
 /**
- * A kind whose things only shape workspaces made below (`appliesBelow`, session defaults): left out of `makes` where no
- * workspaces are held, refused at the commit, and no Override here on the page there.
+ * A kind whose things only shape workspaces made below (`appliesOnlyBelow`, session defaults): left out of `makes` where
+ * no workspaces are held, refused at the commit, with a new leaf and on a move into a leaf, and no Override here on the
+ * page there.
  */
-const APPLIES_BELOW: readonly Mutation[] = [
+const APPLIES_ONLY_BELOW: readonly Mutation[] = [
 	{
-		rule: "appliesBelow: makes leaves the kind out where no workspaces are held",
+		rule: "appliesOnlyBelow: makes leaves the kind out where no workspaces are held",
 		file: "src/things/makes.ts",
-		find: '\tif (kind.kind === "thing" && kind.appliesBelow && !holdsWorkspaces) return { key: "appliesOnlyBelow" };\n',
+		find: '\tif (kind.kind === "thing" && kind.appliesOnlyBelow && !holdsWorkspaces) return { key: "appliesOnlyBelow" };\n',
 		replace: "",
 		tests: ["test/things/makes.test.ts"],
 		fails: "people in test.session",
 	},
 	{
-		rule: "appliesBelow: the commit refuses one where no workspaces are held, for server code too",
+		rule: "appliesOnlyBelow: the commit refuses one where no workspaces are held, for server code too",
 		file: "src/things/tree.ts",
-		find: "\tif (info.appliesBelow) belowRefusal(workspaceKind, line, info);\n",
+		find: "\tbelowRefusal(info, workspaceKind(line.kind), workspace);\n",
 		replace: "",
 		tests: ["test/things/making-rules.test.ts"],
 		fails: "server code's make in a session is refused at the commit",
 	},
 	{
-		rule: "appliesBelow: the row sheet offers Override here only where makes offers the kind",
+		rule: "appliesOnlyBelow: a leaf is never made with one, fixed or a starter",
+		file: "src/things/make.ts",
+		find: "\t\tbelowRefusal(registered.value, holder, workspace);\n",
+		replace: "",
+		tests: ["test/things/making-rules.test.ts"],
+		fails: "a room made with a preset is refused",
+	},
+	{
+		rule: "appliesOnlyBelow: none is moved into a leaf",
+		file: "src/things/tree.ts",
+		find: "\tbelowRefusal(info, kinds.workspaceKind(line.kind), workspace);\n",
+		replace: "",
+		tests: ["test/things/making-rules.test.ts"],
+		fails: "a preset moved into a session is refused",
+	},
+	{
+		rule: "appliesOnlyBelow: only such a kind is refused where no workspaces are held",
+		file: "src/things/tree.ts",
+		find: "if (!info.appliesOnlyBelow || holder?.leaf === false) return;",
+		replace: "if (holder?.leaf === false) return;",
+		tests: ["test/things/making-rules.test.ts"],
+	},
+	{
+		rule: "a from-above row's note follows its kind: an override kind's hidden line also where Override here isn't offered",
+		file: "plugins/things/thing-row-sheet.tsx",
+		find: "const overrides = useKindsData(KINDS)?.kinds[row.kind]?.override === true;",
+		replace: "const overrides = shows.override;",
+		tests: ["plugins/things/test/thing-row-sheet.test.ts"],
+		fails: "new sessions here start from the built-in defaults",
+	},
+	{
+		rule: "appliesOnlyBelow: the row sheet offers Override here only where makes offers the kind",
 		file: "plugins/things/row-actions.ts",
 		find: "override: overridable(row, kinds) && makes !== undefined && mayMake(makes, { name: row.kind }),",
 		replace: "override: overridable(row, kinds),",
@@ -98,7 +133,7 @@ const APPLIES_BELOW: readonly Mutation[] = [
 		fails: "no Override here on the row sheet",
 	},
 	{
-		rule: "appliesBelow: a thing's Settings face offers Override here only where makes offers the kind",
+		rule: "appliesOnlyBelow: a thing's Settings face offers Override here only where makes offers the kind",
 		file: "plugins/things/thing-settings.tsx",
 		find: "&& !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });",
 		replace: "&& !row.hidden;",
@@ -166,12 +201,20 @@ const ROLES_1503: readonly Mutation[] = [
 		fails: "makeAgentsNoUse",
 	},
 	{
-		rule: "ERNDL-1503 a second thing of a kind one per place in one place is refused naming why",
+		rule: "ERNDL-1503 a second thing of an override kind in one place is refused naming why",
 		file: "src/things/makes.ts",
-		find: '\tif (kind.onePerPlace && oneHere) return { key: "makeOneHere" };\n',
+		find: '\tif (kind.kind === "thing" && kind.override && oneHere) return { key: "oneHere" };\n',
 		replace: "",
 		tests: ["test/things/making-rules.test.ts"],
-		fails: "makeOneHere",
+		fails: "forbidden oneHere",
+	},
+	{
+		rule: "makes leaves out an override kind living here, read by kind at the place",
+		file: "src/things/access-rules.ts",
+		find: 'if (this.reads.places.index("ofKind").get(workspace, kind).size > 0) oneHere.add(kind);',
+		replace: "",
+		tests: ["test/things/making-rules.test.ts"],
+		fails: "forbidden oneHere",
 	},
 	{
 		rule: "ERNDL-1503 the management listing lists a thing from above once for a Hide holder",
@@ -710,17 +753,17 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: useAction is pending while its call runs",
 		file: "src/api/v1/web/action.ts",
-		find: "? { ...before, running: before.running + 1, error: undefined }\n\t\t\t\t\t: { owner, group, running: 1, error: undefined },",
+		find: "? { ...before, running: before.running + 1, error: undefined }\n\t\t\t\t\t: before.seq < seq\n\t\t\t\t\t\t? { owner, seq, running: 1, error: undefined }",
 		replace:
-			"? { ...before, running: before.running, error: undefined }\n\t\t\t\t\t: { owner, group, running: 0, error: undefined },",
+			"? { ...before, running: before.running, error: undefined }\n\t\t\t\t\t: before.seq < seq\n\t\t\t\t\t\t? { owner, seq, running: 0, error: undefined }",
 		tests: [HOOKS.action],
 		fails: '[data-action][data-pending=\\"true\\"]") !== null',
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useAction's error is the refusal's message as text",
 		file: "src/api/v1/web/action.ts",
-		find: "const error = errorText(failure);",
-		replace: 'const error = "failed";',
+		find: "error = errorText(failure);",
+		replace: 'error = "failed";',
 		tests: [HOOKS.action],
 		fails: 'data-error=\\"Too loud to ring\\"',
 	},
@@ -741,12 +784,12 @@ const MOVED_IN: readonly Mutation[] = [
 		fails: '[data-action][data-pending=\\"true\\"][data-error=\\"\\"]") !== null',
 	},
 	{
-		rule: "ERNDL-1271 moved-in: useAction answers one run per language (a row's callbacks stay)",
+		rule: "ERNDL-1271 moved-in: useAction answers one run per visit and language (a row's callbacks stay)",
 		file: "src/api/v1/web/action.ts",
-		find: "\t\t[owner, errorText],",
-		replace: "\t\t[owner, errorText, calls],",
-		tests: [HOOKS.rows],
-		fails: "only the new row renders",
+		find: "\t}, [owner, seq, resource, store, errorText]);",
+		replace: "\t}, [owner, seq, resource, store, errorText, calls]);",
+		tests: ["test/action.test.tsx"],
+		fails: "run is one function across its own state's changes",
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useErrorText says the message a failure carries",
@@ -871,10 +914,10 @@ const MOVED_IN: readonly Mutation[] = [
 		fails: "only the new row renders",
 	},
 	{
-		rule: "ERNDL-1271 moved-in: a row's edit callback stays while the writer and run stay",
+		rule: "ERNDL-1271 moved-in: a row keeps its props while its note and the writer stay",
 		file: "plugins/notes/notes-view.tsx",
-		find: "\t\t[write, run],\n\t);",
-		replace: "\t\t[write, run, list],\n\t);",
+		find: "<NoteRow key={note.note} note={note} write={write} />",
+		replace: "<NoteRow key={note.note} note={note} write={write && { ...write }} />",
 		tests: [HOOKS.rows],
 		fails: "only the new row renders",
 	},
@@ -1035,11 +1078,53 @@ const RESHAPED: Mutation[] = [
 		tests: [WORKSPACE_OBJECT],
 	},
 	{
-		rule: "target §8: an inert hold's info has no facts",
+		rule: "target §8: an inert hold's info has only its id, name, kind, parent and Opens with",
 		file: "src/things/workspace-object.ts",
-		find: ": self.derive([line], ([info]) => inertInfo(workspace, info)),",
-		replace: ": self.derive([line], ([info]) => presentInfo(workspace, info, undefined)),",
+		find: ": self.derive([lines.line], ([info]) => inertInfo(workspace, info)),",
+		replace: ": self.derive([lines.line], ([info]) => presentInfo(workspace, info)),",
 		tests: [WORKSPACE_OBJECT],
+	},
+	{
+		rule: "target §8: `present` gives `activity`: an inert holder has no row facts",
+		file: "src/things/workspace.ts",
+		find: 'gives: ["makes", "activity"] },',
+		replace: 'gives: ["makes"] },',
+		tests: [WORKSPACE_OBJECT],
+	},
+	{
+		rule: "target §8: a row's facts tell no follower of `info`",
+		file: "src/things/line-infos.ts",
+		find: "\t\tbefore.private === after.private\n\t);",
+		replace: "\t\tbefore.private === after.private &&\n\t\tbefore.touchedAt === after.touchedAt\n\t);",
+		tests: ["test/things/line-infos.test.ts", WORKSPACE_OBJECT],
+	},
+	{
+		rule: "target §8: a rename tells no follower of `activity`",
+		file: "src/things/line-infos.ts",
+		find: "\t\tbefore.summaryVersion === after.summaryVersion &&",
+		replace: "\t\tbefore.summaryVersion === after.summaryVersion &&\n\t\tbefore.name === after.name &&",
+		tests: ["test/things/line-infos.test.ts"],
+	},
+	{
+		rule: "target §8: a stored summary is compared by value: a rename or a move tells no follower of `activity`",
+		file: "src/things/line-infos.ts",
+		find: "\t\tsameValue(before.summary as JsonValue, after.summary as JsonValue)",
+		replace: "\t\tbefore.summary === after.summary",
+		tests: ["test/things/line-infos.test.ts"],
+	},
+	{
+		rule: "target §14: a summary change is told to the held workspaces' `activity` where it is judged",
+		file: "src/things/store.ts",
+		find: "\t\t\tworld?.summariesChanged(changed);\n",
+		replace: "",
+		tests: ["test/things/row-facts.test.ts"],
+	},
+	{
+		rule: "target §14: a kind's summary in use changed tells only the followers of its workspaces' `activity`",
+		file: "src/things/line-infos.ts",
+		find: "this.#activity.tellWhere((workspace) => {",
+		replace: "this.#info.tellWhere((workspace) => {",
+		tests: ["test/things/line-infos.test.ts"],
 	},
 	{
 		rule: "target §8: a children list shows the workspaces toward the viewer's presence",
@@ -1439,13 +1524,6 @@ const MAKING_4A: readonly Mutation[] = [
 		tests: ["test/things/override-state.test.ts"],
 	},
 	{
-		rule: "4a onePerPlaceStateOf: Add one here only with none here",
-		file: "src/things/one-per-place-state.ts",
-		find: "add: here === undefined && makes.includes(kind)",
-		replace: "add: makes.includes(kind)",
-		tests: ["test/things/one-per-place-state.test.ts"],
-	},
-	{
 		rule: "4a the run: a row naming another app ends it",
 		file: "src/things/app-order.ts",
 		find: "if (found !== undefined && named !== found.app) break;",
@@ -1630,8 +1708,8 @@ const MAKING_4A: readonly Mutation[] = [
 	{
 		rule: "4a Opens with: read-only without Rename",
 		file: "plugins/things/workspace-settings.tsx",
-		find: "onChoose={\n\t\t\t\t\t\t\t\t\trename === undefined\n\t\t\t\t\t\t\t\t\t\t? undefined\n\t\t\t\t\t\t\t\t\t\t: (next) => action.run((ctx) => rename.setOpensWith({ opensWith: next }, ctx))\n\t\t\t\t\t\t\t\t}",
-		replace: "onChoose={(next) => action.run((ctx) => rename!.setOpensWith({ opensWith: next }, ctx))}",
+		find: "onChoose={\n\t\t\t\t\t\t\t\t\trename === undefined\n\t\t\t\t\t\t\t\t\t\t? undefined\n\t\t\t\t\t\t\t\t\t\t: (next) => action.overlap((ctx) => rename.setOpensWith({ opensWith: next }, ctx))\n\t\t\t\t\t\t\t\t}",
+		replace: "onChoose={(next) => action.overlap((ctx) => rename!.setOpensWith({ opensWith: next }, ctx))}",
 		tests: ["plugins/things/test/settings-opens-with.test.ts"],
 		fails: "Opens with is words alone without Rename",
 	},
@@ -1659,13 +1737,14 @@ const MAKING_4A: readonly Mutation[] = [
 		fails: "a search shows the folded kinds matching in Things",
 	},
 	{
-		rule: "+ New in a session: a kind with a view of its own is no configuration",
+		rule: "configuration is the kind's registration's to say, never its views'",
 		file: "src/things/thing-page.ts",
-		find: "return (page?.views.length ?? 0) === 0;",
-		replace: "return true;",
+		find: "return page?.configuration ?? true;",
+		replace: "return (page?.views.length ?? 0) === 0;",
 		tests: ["test/things/kind-face.test.ts"],
-		fails: "Notes, with a view, is content",
+		fails: "a content kind without a view of its own is content",
 	},
+
 	{
 		rule: "ERNDL-1592 More: an interface with one offered kind is that kind's row",
 		file: "plugins/things/add-offers.ts",
@@ -1907,7 +1986,7 @@ const REVIEW_1503: readonly Mutation[] = [
 	{
 		rule: "things-decisions 235: an override thing's row sheet from above says in its kind's words what hiding it means",
 		file: "plugins/things/thing-row-sheet.tsx",
-		find: "\t\t\t: shows.override\n\t\t\t\t? hiddenLine\n",
+		find: "\t\t\t: overrides\n\t\t\t\t? hiddenLine\n",
 		replace: "\t\t\t: false\n\t\t\t\t? hiddenLine\n",
 		tests: ["plugins/things/test/thing-row-sheet.test.ts"],
 	},
@@ -1997,18 +2076,12 @@ const REVIEW_1503: readonly Mutation[] = [
 		tests: ["test/things/roles-world.test.ts"],
 	},
 	{
-		rule: "a kind one per place moves into no place that has one",
+		rule: "only an override kind is one per place: an additive kind's second make and a move into a place with one stand",
 		file: "src/things/tree.ts",
-		find: "if (!onePerPlace(info) ||",
-		replace: "if (!info.override ||",
+		find: "if (!info.override || c.places",
+		replace: "if (c.places",
 		tests: ["test/things/making-rules.test.ts"],
-	},
-	{
-		rule: "a kind declared one per place is one per place, as an override kind is",
-		file: "src/things/kind.ts",
-		find: "return kind.override || kind.onePerPlace;",
-		replace: "return kind.override;",
-		tests: ["test/things/making-rules.test.ts"],
+		fails: "a second guide made at one place",
 	},
 	{
 		rule: "a label's change patches every row showing it, by the row's key",
@@ -2319,8 +2392,8 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: no preview while the target is undecided",
 		file: "plugins/things/invite-dialog.tsx",
-		find: "if (share === undefined || undecided) return;",
-		replace: "if (share === undefined) return;",
+		find: "(share === undefined || undecided ? undefined : { share, role, thing, group })",
+		replace: "(share === undefined ? undefined : { share, role, thing, group })",
 		tests: ["plugins/things/test/share-invite-target.test.ts"],
 		fails: "previews asked: One's alone",
 	},
@@ -2335,7 +2408,7 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: a row from above says where it is set",
 		file: "plugins/things/share-rows.tsx",
-		find: "return <>{row.from === null ? role : `",
+		find: "return <>{from === undefined ? role : `",
 		replace: "return <>{true ? role : `",
 		tests: ["plugins/things/test/share-menu.test.ts"],
 		fails: "Editor · from Global",
@@ -2397,12 +2470,12 @@ const SHARE: readonly Mutation[] = [
 		fails: "[data-things-share]",
 	},
 	{
-		rule: "ERNDL-1699: a kind with no view of its own shows no Share on its face",
+		rule: "ERNDL-1699: a configuration kind shows no Share on its face",
 		file: "src/things/thing-page.ts",
 		find: "share: page?.face?.share ?? heading?.face?.share ?? !isConfiguration(page),",
 		replace: "share: page?.face?.share ?? heading?.face?.share ?? true,",
 		tests: ["plugins/things/test/settings-kind-face.test.ts"],
-		fails: "no view: configuration, shared through its place",
+		fails: "configuration: shared through its place",
 	},
 	{
 		rule: "ERNDL-1699: a thing offers Opens with only with two views or more",
@@ -2885,9 +2958,9 @@ const AGENT_MAKE: readonly Mutation[] = [
 		tests: ["plugins/harness/test/agent-make.test.ts"],
 	},
 	{
-		rule: "ERNDL-1547: a make refusal of a kind one per place says to edit the one there",
+		rule: "ERNDL-1547: a make refusal of an override kind says to edit the one there",
 		file: "plugins/harness/agent-make.ts",
-		find: "kind?.override === true || kind?.onePerPlace === true",
+		find: "none === undefined && kind?.override === true",
 		replace: "false",
 		tests: ["plugins/harness/test/agent-make.test.ts"],
 	},
@@ -2921,7 +2994,7 @@ const OPEN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1314: open refuses a thing the agents can't reach (nothing named)",
 		file: "plugins/harness/open-tool.ts",
-		find: "\tif (place !== undefined && (await letInFrom(place.workspace.value, thing, ctx))) return;\n",
+		find: "\tif (await letInFrom(session, thing, ctx)) return;\n",
 		replace: "\treturn;\n",
 		tests: ["plugins/harness/test/open-tool.test.ts"],
 		fails: "is no thing you can reach",
@@ -2930,7 +3003,7 @@ const OPEN: readonly Mutation[] = [
 		rule: "ERNDL-1314: open finds a thing at its own place where the agents have a role",
 		file: "plugins/harness/open-tool.ts",
 		find: "if (place !== undefined && (await letInFrom(place.workspace.value, thing, ctx))) return;",
-		replace: "if (place === undefined) return;",
+		replace: "",
 		tests: ["plugins/harness/test/open-tool.test.ts"],
 	},
 	{
@@ -3181,7 +3254,7 @@ const PEOPLE: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1607 PeopleSignIns counts each person's sign-ins",
-		file: "plugins/sign-in/people.ts",
+		file: "plugins/sign-in/people-rows.ts",
 		find: "count: (seen?.count ?? 0) + 1,",
 		replace: "count: 1,",
 		tests: ["plugins/sign-in/test/people.test.ts"],
@@ -3190,7 +3263,7 @@ const PEOPLE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1607 Revoke's question names who leaves the Pi with the link",
 		file: "plugins/things/link-rows.tsx",
-		find: "{go.length === 0 ? null : (",
+		find: "{!remove || go.length === 0 ? null : (",
 		replace: "{true ? null : (",
 		tests: ["plugins/things/test/pi-overviews.test.ts"],
 		fails: "[data-things-revoke-goes]",
@@ -3497,7 +3570,7 @@ const RUNNING_CALLS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1251 every method of a kind's object runs counted",
 		file: "src/things/thing-server.ts",
-		find: "runningCalls().run(thing, workspace, own as Method, first, second);",
+		find: "admittedCalls().run(thing, workspace, own as Method, first, second);",
 		replace: "(own as Method)(first, second);",
 		tests: ["test/things/thing-server.test.ts"],
 		fails: "every method call is counted under its thing",
@@ -3795,9 +3868,43 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the World's views: a container's rename builds the views ordering by places again",
 		file: "src/things/world-views.ts",
-		find: "\t\t\t\t\t\tfor (const view of this.#placeReaders) rebuild(view);\n",
+		find: "\t\tfor (const view of reached) if (this.#placeReaders.has(view)) rebuild(view);\n",
 		replace: "",
 		tests: ["test/things/world-views.test.ts"],
+		fails: "the view above is built again",
+	},
+	{
+		rule: "the World's views: a container's rename builds only the views over or under it again (page audit)",
+		file: "src/things/world-views.ts",
+		find: "\t\tthis.#ancestors(line.pathText, true, (view) => reached.add(view));\n",
+		replace: "\t\tfor (const view of this.#placeReaders) reached.add(view);\n",
+		tests: ["test/things/world-views.test.ts"],
+		fails: "the view in another subtree is told nothing",
+	},
+	{
+		rule: "RolePlaces asking `makes` follows a change of the kinds' catalog (page audit)",
+		file: "src/things/world.ts",
+		find: "\t\tfor (const list of this.#lists) this.#askList(list);\n\t\tthis.#rolePlacesRecataloged();\n\t\tthis.views.redeclared();\n\t}\n\n",
+		replace: "\t\tfor (const list of this.#lists) this.#askList(list);\n\t\tthis.views.redeclared();\n\t}\n\n",
+		tests: ["test/things/role-places.test.ts"],
+		fails: "a room holds no workspaces once its kind is gone",
+	},
+	{
+		rule: "RolePlaces builds its roots' rows again at a catalog change from their lines as they are now (page audit)",
+		file: "src/things/role-places.ts",
+		find: "\t\tfor (const { workspace } of this.#roots) this.#build(this.#r.c.workspaces.get({ workspace })!, keys);\n",
+		replace: "\t\tfor (const root of this.#roots) this.#build(root, keys);\n",
+		tests: ["test/things/role-places.test.ts"],
+		fails: "a root's rename kept across the catalog's change",
+	},
+	{
+		rule: "RolePlaces builds its roots' rows again at a catalog change, reading no grant (page audit)",
+		file: "src/things/role-places.ts",
+		find: "\t\tconst keys = new Set<WorkspaceId>();\n\t\tfor (const root of this.#roots) this.#drop(root.workspace, keys);\n\t\t// Each root's line as it is now (a rename since its roots were found patched only its rows' names).\n\t\tfor (const { workspace } of this.#roots) this.#build(this.#r.c.workspaces.get({ workspace })!, keys);\n\t\tif (keys.size > 0) this.rows.patch(keys, context);\n",
+		replace:
+			"\t\tthis.apply({ groups: false, at: new Set(this.#roots.map(({ pathText }) => pathText)), renamed: new Set() }, context);\n",
+		tests: ["test/things/role-places.test.ts"],
+		fails: "no grant read, each root's line once",
 	},
 	{
 		rule: "the World's views: a viewer's last view closed takes it out of its parties' files",
@@ -4419,7 +4526,90 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "? { ...before, running: before.running - 1, error: error ?? before.error }",
 		replace: "? { ...before, running: 0, error: error ?? before.error }",
 		tests: ["test/action.test.tsx"],
-		fails: "the first call is still out",
+		fails: "the first is still out",
+	},
+	{
+		rule: "ERNDL-1793: run refuses a second call while one is out (busy)",
+		file: "src/api/v1/web/action.ts",
+		find: "out.current?.get(owner)?.has(seq) === true ? Promise.resolve(BUSY) : settle(call),",
+		replace: "settle(call),",
+		tests: ["test/action.test.tsx"],
+		fails: "a second call while one is out is busy",
+	},
+	{
+		rule: "ERNDL-1793: overlap is never busy",
+		file: "src/api/v1/web/action.ts",
+		find: "\t\t\toverlap: settle,",
+		replace:
+			"\t\t\toverlap: <T>(call: (context: Context) => T | Promise<T>) => (out.current?.get(owner)?.has(seq) === true ? Promise.resolve(BUSY) : settle(call)),",
+		tests: ["test/action.test.tsx"],
+		fails: "overlap ran both: never busy",
+	},
+	{
+		rule: "ERNDL-1793: useAction's answer stays the same object while its state does",
+		file: "src/api/v1/web/action.ts",
+		find: "return useMemo(() => ({ pending, error, ...members }), [pending, error, members]);",
+		replace: "return { pending, error, ...members };",
+		tests: ["test/action.test.tsx"],
+		fails: "the answer stays the same object while its state does",
+	},
+	{
+		rule: "ERNDL-1793: an error whose text throws when read still ends its call",
+		file: "src/things/texts.ts",
+		find: "\t\t\ttry {\n\t\t\t\tconst message = messageOf(error);\n\t\t\t\tif (message !== undefined) return text(message);\n\t\t\t\treturn error instanceof Error ? error.message : String(error);",
+		replace:
+			"\t\t\tif (error instanceof Error) return error.message;\n\t\t\ttry {\n\t\t\t\tconst message = messageOf(error);\n\t\t\t\tif (message !== undefined) return text(message);\n\t\t\t\treturn String(error);",
+		tests: ["test/action.test.tsx"],
+		fails: "its text unreadable",
+	},
+	{
+		rule: "ERNDL-1793: Archive runs on the parent's action (its Move): a call out keeps the parent held",
+		file: "plugins/things/workspace-settings.tsx",
+		find: "archiving.run((ctx) => move.archiveWorkspace({ workspace, archived: true }, ctx))",
+		replace: "action.run((ctx) => move.archiveWorkspace({ workspace, archived: true }, ctx))",
+		tests: ["plugins/things/test/workspace-settings.test.tsx"],
+		fails: "the parent kept, the child let go",
+	},
+	{
+		rule: "ERNDL-1793: a call out keeps its object held past its view and a drain",
+		file: "src/api/v1/web/action.ts",
+		find: "const give = resource === undefined ? NOTHING_KEPT : store.keep(Resource.refOf(resource));",
+		replace: "const give = NOTHING_KEPT;",
+		tests: ["test/action.test.tsx"],
+		fails: "still filed: the call keeps it",
+	},
+	{
+		rule: "ERNDL-1793: a new visit is stored after its commit (A, B, A shows nothing of the earlier A)",
+		file: "src/api/v1/web/action.ts",
+		find: "\t\tif (committed.seq < seq)\n",
+		replace: "\t\tif (false)\n",
+		tests: ["test/action.test.tsx"],
+		fails: "no old spinner while the earlier call is still out",
+	},
+	{
+		rule: "ERNDL-1793: a late start of an earlier visit leaves the visit shown now alone",
+		file: "src/api/v1/web/action.ts",
+		find: "\t\t\t\t\t\t? { owner, seq, running: 1, error: undefined }\n\t\t\t\t\t\t: before,",
+		replace:
+			"\t\t\t\t\t\t? { owner, seq, running: 1, error: undefined }\n\t\t\t\t\t\t: { owner, seq, running: 1, error: undefined },",
+		tests: ["test/action.test.tsx"],
+		fails: "B's call still shows",
+	},
+	{
+		rule: "ERNDL-1793: the read tracker's wrapper names its snapshot's object",
+		file: "src/api/v1/web/read-tracker.ts",
+		find: ", [RESOURCE]: hold.held[RESOURCE] };",
+		replace: " } as unknown as typeof hold.held;",
+		tests: ["test/read-tracker.test.tsx"],
+		fails: "the wrapper names the held object",
+	},
+	{
+		rule: "ERNDL-1793: an error with no text of its own settles as the base's words",
+		file: "src/things/texts.ts",
+		find: '\t\t\t\treturn text(thingsMessages.message("unknownError"));',
+		replace: "\t\t\t\treturn String(error);",
+		tests: ["test/action.test.tsx"],
+		fails: "Cannot convert object to primitive value",
 	},
 	{
 		rule: "a run cut off by five crashes is started again (never given up)",
@@ -5564,7 +5754,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1346 s4: a kind registers on the page without its look",
 		file: "src/things/thing-page.ts",
-		find: "collect(self, ThingPages, [\n\t\t\t{ kind: Kind.name, info: Kind.info, contract: Kind.contract, reads: NO_READS, views: [] },\n\t\t]);",
+		find: "collect(self, ThingPages, [\n\t\t\t{\n\t\t\t\tkind: Kind.name,\n\t\t\t\tinfo: Kind.info,\n\t\t\t\tcontract: Kind.contract,\n\t\t\t\treads: NO_READS,\n\t\t\t\tviews: [],\n\t\t\t\tconfiguration: false,\n\t\t\t},\n\t\t]);",
 		replace: "",
 		tests: ["test/things/thing-page.test.ts"],
 	},
@@ -6190,7 +6380,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1249: a fixed thing's Settings line is worded by its workspace kind (in a browser)",
-		file: "plugins/things/thing-settings.tsx",
+		file: "plugins/things/thing-row-sheet.tsx",
 		find: "const line = pages.get(info.kind)?.value.fixedLine;",
 		replace: "const line = undefined;",
 		tests: ["plugins/things/test/settings-fixed.test.ts"],
@@ -6220,9 +6410,9 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1249 r1: Settings' fixed line waits for its workspace kind (in a browser)",
-		file: "plugins/things/thing-settings.tsx",
-		find: "\tif (info === undefined || pages === undefined) return null;\n\tconst line = pages.get(info.kind)?.value.fixedLine;",
-		replace: "\tconst line = info === undefined ? undefined : pages?.get(info.kind)?.value.fixedLine;",
+		file: "plugins/things/thing-row-sheet.tsx",
+		find: "\tif (info === undefined || pages === undefined) return undefined;\n",
+		replace: "\tif (info === undefined) return undefined;\n",
 		tests: ["plugins/things/test/settings-fixed.test.ts"],
 	},
 	{
@@ -6330,7 +6520,7 @@ const MUTATIONS: readonly Mutation[] = [
 	...SERVER_SELECTIONS,
 	...NAMES_1539,
 	...ROLES_1503,
-	...APPLIES_BELOW,
+	...APPLIES_ONLY_BELOW,
 	...REVIEW_1503,
 	...MAKING_4A,
 	...SHARE,
@@ -6512,6 +6702,103 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: 'return "live";',
 		tests: [KEYED],
 		fails: "an archived thing of the id refuses a keyed make",
+	},
+	{
+		rule: "Q6: the things store takes no write while a restore runs",
+		file: "src/things/store.ts",
+		find: "\t\t\t\trestores.value.refuseWrite();\n\t\t\t\treturn body(tx);",
+		replace: "\t\t\t\treturn body(tx);",
+		tests: [RESTORES],
+		fails: "a write refused while a restore runs",
+	},
+	{
+		rule: "Q6: a write is refused at its turn on the line, not before it queues",
+		file: "src/things/store.ts",
+		find: "\t\t\tself.tx(async (tx) => {\n\t\t\t\trestores.value.refuseWrite();\n\t\t\t\treturn body(tx);\n\t\t\t}, ctx);",
+		replace: "{\n\t\t\trestores.value.refuseWrite();\n\t\t\treturn self.tx(async (tx) => body(tx), ctx);\n\t\t};",
+		tests: [RESTORES],
+		fails: "a write queued after begin is refused",
+	},
+	{
+		rule: "Q6: a restore begins on the store's line",
+		file: "src/things/store.ts",
+		find: "\t\t\t\tawait self.tx(async () => {\n\t\t\t\t\trestore = restores.value.begin(kind);\n\t\t\t\t}, withoutAbortSignal(ctx));",
+		replace: "\t\t\t\trestore = restores.value.begin(kind);",
+		tests: [RESTORES],
+		fails: "the first make is visible as soon as begin resolves",
+	},
+	{
+		rule: "Q6: a begin whose caller was cancelled ends its gate",
+		file: "src/things/store.ts",
+		find: "\t\t\t\trestores.value.end(begun);\n",
+		replace: "",
+		tests: [RESTORES],
+		fails: "the Pi takes no changes until it is done",
+	},
+	{
+		rule: "Q6: the records plugins bind to things take no write while a restore runs",
+		file: "src/things/store.ts",
+		find: "reserveRecord: (args, ctx) => gated(",
+		replace: "reserveRecord: (args, ctx) => self.tx(",
+		tests: [RESTORES],
+		fails: "every record write refused",
+	},
+	{
+		rule: "Q6: a make is refused before its making runs",
+		file: "src/things/make.ts",
+		find: "\tstore.refuseWrite();\n",
+		replace: "",
+		tests: [RESTORES],
+		fails: "no workspace's making ran",
+	},
+	{
+		rule: "Q6: a seed attempt still settling a restore's refusal is tried again once it ends",
+		file: "src/things/one.ts",
+		find: "\t\t\tawait this.#seeding.get(kind)?.catch(() => {});\n",
+		replace: "",
+		tests: [RESTORES],
+		fails: "eventually: false did not pass",
+	},
+	{
+		rule: "Q6: a staged Pi is unmarked durably",
+		file: "src/files.ts",
+		find: "\t\tthrow error;\n\t}\n\tawait flushDir(staged);\n}",
+		replace: "\t\tthrow error;\n\t}\n}",
+		tests: ["test/files.test.ts"],
+		fails: "the staging folder flushed after the mark went",
+	},
+	{
+		rule: "Q6: a restore's end retries only the seeds it refused",
+		file: "src/things/one.ts",
+		find: "if (registered !== undefined && this.#refused.delete(registered))",
+		replace: "if (registered !== undefined)",
+		tests: [RESTORES],
+		fails: "an unrelated seed failure isn't retried by the restore's end",
+	},
+	{
+		rule: "Q6: why a restore is stuck is kept with the gate",
+		file: "src/things/store.ts",
+		find: "\t\t\t\tstuck.set(problem);\n",
+		replace: "",
+		tests: [RESTORES],
+		fails: "kept with the gate",
+	},
+	{
+		rule: "Q6: a thing's method of another kind is refused while a restore runs, a replacement too",
+		file: "src/things/thing-server.ts",
+		find: "\t\trestores!.value.refuseCall(Kind.name);\n",
+		replace: "",
+		tests: [RESTORES],
+		fails: "another kind's method refused while a restore runs",
+	},
+	{
+		rule: "Q6: the seeded things a restore refused are made once it ends",
+		file: "src/things/store.ts",
+		find: "if (live !== undefined) void seeding.afterRestore(live);",
+		replace: "",
+		tests: [RESTORES],
+		// The wait for the seeded thing on disk never passes: the case's waits name it.
+		fails: "eventually: false did not pass",
 	},
 ];
 

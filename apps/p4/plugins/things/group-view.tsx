@@ -45,7 +45,7 @@ import {
 	useNames,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
 import { Invite } from "./invite-dialog.tsx";
 import { LinkRows } from "./link-rows.tsx";
@@ -122,7 +122,9 @@ function GroupParts({
 }) {
 	const { t } = useMessages(page);
 	const held = useHeld(Group, { group }, GROUP);
-	if (held.kind === "unavailable" || held.kind === "failed")
+	// Not let in: its members are hidden; a read that broke says why, never that they are hidden.
+	if (held.kind === "failed") return <ErrorLine text={held.error} />;
+	if (held.kind === "unavailable")
 		return <RowNote data={{ "data-things-members-hidden": "" }}>{t("membersHidden")}</RowNote>;
 	if (held.kind !== "ready") return null;
 	const { info } = held.held.data;
@@ -189,7 +191,8 @@ function Members({
 	const [adding, setAdding] = useState(false);
 	// The member whose sheet is open, by person.
 	const [open, setOpen] = useState<PersonId | undefined>(undefined);
-	const joined = joinedBy(members.rows, (row) => row.person);
+	// Joined once per change of the members, not at every render.
+	const joined = useMemo(() => joinedBy(members.rows, (row) => row.person), [members.rows]);
 	const shown = joined.find((each) => each.row.person === open);
 	return (
 		<>
@@ -220,6 +223,8 @@ function Members({
 					group={info.name}
 					joined={shown}
 					onClose={() => setOpen(undefined)}
+					// Another source (a provider's, a thing's) keeps them in after the removal.
+					kept={members.rows.some((row) => row.person === shown.row.person && !row.removable)}
 					onRemove={
 						change === undefined || !members.rows.some((row) => row.person === shown.row.person && row.removable)
 							? undefined
@@ -243,13 +248,15 @@ function Members({
 /**
  * A member's sheet: Open their page (where `Locate` places them from `workspace`: a member of a group with no role
  * there may be placed nowhere here; disabled while it loads, so nothing below it moves), Remove from <group> (where
- * the manager may), its line saying what it does; offering neither, one line saying where their page opens.
+ * the manager may; one press while it is out), its line saying what it does (with `kept`, that another source keeps
+ * them in); offering neither, one line saying where their page opens.
  */
 function MemberSheet({
 	joined,
 	group,
 	sources,
 	workspace,
+	kept,
 	onRemove,
 	onClose,
 }: {
@@ -257,6 +264,7 @@ function MemberSheet({
 	readonly group: string;
 	readonly sources: string;
 	readonly workspace: WorkspaceId;
+	readonly kept: boolean;
 	readonly onRemove: ((ctx: Context) => Promise<unknown>) | undefined;
 	readonly onClose: () => void;
 }) {
@@ -268,7 +276,11 @@ function MemberSheet({
 	const opens = located.kind !== "denied";
 	// Nothing to offer: one line says where their page opens, in place of an empty list.
 	const note =
-		onRemove !== undefined ? t("removeMemberNote", joined.row.name, group) : opens ? undefined : t("memberNoPage");
+		onRemove !== undefined
+			? t(kept ? "removeMemberKeptNote" : "removeMemberNote", joined.row.name, group)
+			: opens
+				? undefined
+				: t("memberNoPage");
 	return (
 		<RowSheet
 			data={{ "data-things-member-sheet": person }}
@@ -296,6 +308,7 @@ function MemberSheet({
 								<ActionRow
 									danger
 									data={{ "data-things-member-remove": person }}
+									disabled={action.pending}
 									Icon={PersonRemoveIcon}
 									label={t("removeFromGroup", group)}
 									onChoose={() =>
@@ -330,7 +343,7 @@ function UsedIn({ group, workspace }: { readonly group: GroupId; readonly worksp
 	const names = useNames();
 	const place = info === undefined ? "" : names.place(info.kind, info.name);
 	const share = ready?.can.share;
-	const action = useAction();
+	const action = useAction(share);
 	// Nothing guessed before the answer; nothing for a reader not present there.
 	if (located.kind === "loading" || (located.kind === "ready" && located.path.at(-1)?.present === false)) return null;
 	const row = located.kind === "ready" && located.placement === "people" ? located.row : undefined;
@@ -350,12 +363,13 @@ function UsedIn({ group, workspace }: { readonly group: GroupId; readonly worksp
 						share === undefined
 							? undefined
 							: (value) =>
-									action.run((ctx) =>
+									action.overlap((ctx) =>
 										share.setRole(
 											{
 												party: { kind: "group", group },
 												role: value === NONE ? "none" : (value as Rung),
-												extras: [],
+												// A rung changes the rung only: the plugin roles of the row stay.
+												extras: value === NONE || row === undefined ? [] : [...row.extras],
 											},
 											ctx,
 										),
@@ -474,7 +488,6 @@ function DeleteGroup({
 	const share = useShareTicks(at, true);
 	const [asking, setAsking] = useState(false);
 	if (share === undefined) return null;
-	const count = joinedBy(members.rows, (row) => row.person).length;
 	return (
 		<>
 			<RowHeading>{t("manage")}</RowHeading>
@@ -497,7 +510,8 @@ function DeleteGroup({
 						// The question ended under it (Back): the person is elsewhere now.
 						if (ctx.abortSignal?.aborted !== true) links.open({ kind: "workspace", workspace }, SETTINGS);
 					}}
-					text={t("deleteGroupText", info.name, count)}
+					// Counted while the question shows, not at every render of the page.
+					text={t("deleteGroupText", info.name, joinedBy(members.rows, (row) => row.person).length)}
 					title={t("deleteTitle", info.name)}
 				/>
 			) : null}

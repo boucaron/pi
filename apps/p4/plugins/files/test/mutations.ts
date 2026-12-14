@@ -5,13 +5,14 @@
 // (ERNDL-1438), the pane's tree and uploads (ERNDL-1598: a drop on a folder, More, an expand read, Retry, the bytes
 // through `sendFile`), and the `file` mention type's (ERNDL-710: the search's bounds and cancellation, an expansion's
 // machine rule, links and image bytes, the subject's addressable path, the one location read, the chip's side pane and
-// its absence, one search per settled query; the `@` path completion's: a step's bound and order, what a path query is,
-// its labels, "Mention this folder" first, a folder picked going on inside it; the scopes': another place's labels, no
-// path completed there, a file's chip adding no scope; a mention on another machine read there with its note, or why
-// not); the viewers' (ERNDL-1659: a page sandboxed under a CSP of its own without scripts, only HTML shown as a page, a
-// frame that runs nothing, no text tab beside bytes, a preview in place only for a file a viewer lists, the PDF
-// viewer's absence said, a file opened in the File pane). Its pane cases need `P4_BROWSER_TESTS=1` and
-// `CHROMIUM_BIN`. Run by hand (through `heavy.sh test`), not by `npm test`:
+// its absence; the `@` path completion's: a step's bound and order, what a path query is, its labels, "Mention this
+// folder" first, a folder picked going on inside it; the scopes': another place's labels, no path completed there, a
+// file's chip adding no scope; a mention on another machine read there with its note, or why not); the viewers'
+// (ERNDL-1659: a page sandboxed under a CSP of its own without scripts, only HTML shown as a page, a frame that runs
+// nothing, no text tab beside bytes, a preview in place only for a file a viewer lists, the PDF viewer's absence said,
+// a file opened in the File pane). The search's pause in typing has no rule: elapsed time is only a lower bound, so no
+// case can tell a 10 ms pause from none (ERNDL-1768). Its pane cases need `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`. Run
+// by hand (through `heavy.sh test`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/files/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -35,6 +36,9 @@ const MENTION_PAGE = [`${F}/test/file-mention-web.test.ts`];
 const OPEN = [`${F}/test/file-open.test.ts`];
 const COMPLETE = [`${F}/test/complete.test.ts`];
 const PATHS = [`${F}/test/path-completion.test.ts`];
+// The path completion's rules on page stand-ins (ERNDL-1768: `path-completion.test.tsx`; the list's keys, a real
+// press and a step's entries per width stay in `path-completion.test.ts`).
+const PATHS_STAND_INS = [`${F}/test/path-completion.test.tsx`];
 const SOURCE = [`${F}/test/file-source.test.ts`];
 const VIEWERS = [`${F}/test/viewer-pick.test.ts`];
 
@@ -203,8 +207,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a tool card's relative path is placed in the session's location",
 		file: `${F}/spot.ts`,
-		find: '[folder, named].join("/")',
-		replace: '["", named].join("/")',
+		find: "resolvedPath(folder, named)",
+		replace: 'resolvedPath("/", named)',
 		tests: PANE,
 		fails: "data-mention-open",
 	},
@@ -227,10 +231,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a tool card's file URL names its path",
 		file: `${F}/spot.ts`,
-		find: "return decodeURIComponent(new URL(path).pathname);",
+		find: "return fileUrlPath(new URL(path));",
 		replace: "return path;",
 		tests: SPOT,
-		fails: "a file URL's path",
+		fails: "a file URL names its path",
 	},
 	{
 		rule: "a cancelled upload lands nothing",
@@ -350,17 +354,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1598: Files' home is the machine's home as its host gives it (This device's: the server's `home`)",
 		file: `${F}/files-object.ts`,
-		find: 'return { kind: "found", home: (await placed(at, at.home, context)) as FolderPath };',
-		replace:
-			'return { kind: "found", home: (await placed(at, must(await at.env.absolutePath("~", context)), context)) as FolderPath };',
+		find: 'return { kind: "found", home: (await reach(context)).home };',
+		replace: 'return { kind: "found", home: must(await (await reach(context)).env.absolutePath("~", context)) };',
 		tests: SERVER,
 		fails: "the home is the server's home",
 	},
 	{
 		rule: "ERNDL-1598: the pickers' crumbs start at ~ below the machine's home",
 		file: `${F}/crumbs.tsx`,
-		find: "const below = home !== undefined && (folder === home || ",
-		replace: "const below = false && home !== undefined && (folder === home || ",
+		find: "const below = home === undefined ? undefined : pathBelow(home, folder);",
+		replace: "const below = undefined;",
 		tests: ["plugins/sessions/test/location-picker.test.ts"],
 		fails: "the crumbs from ~",
 	},
@@ -391,8 +394,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1598: More widens a folder's list",
 		file: `${F}/files-tree.tsx`,
-		find: "if (!pending) void action.run((ctx) => calls.more({}, ctx));",
-		replace: "void calls;",
+		find: "onClick={() => void action.run((ctx) => calls.more({}, ctx))}",
+		replace: "onClick={() => void calls}",
 		tests: PANE_STAND_INS,
 		fails: "the next page listed after More",
 	},
@@ -486,7 +489,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-710: a file mention's path has no dot names",
-		file: `${F}/file-mention.ts`,
+		file: "src/api/v1/shared/full-paths.ts",
 		find: "(?!\\\\.\\\\.?(?:/|$))",
 		replace: "",
 		tests: OPEN,
@@ -525,14 +528,6 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the chip opens nothing where there is no side pane",
 	},
 	{
-		rule: "ERNDL-710: a burst of typing runs one search per settled query",
-		file: "plugins/mentions/mention-search.ts",
-		find: "}, PAUSE_MS);",
-		replace: "}, 0);",
-		tests: MENTION_PAGE,
-		fails: "one search for the settled query",
-	},
-	{
 		rule: "ERNDL-710: a completion step counts what it reads towards its bound",
 		file: `${F}/complete.ts`,
 		find: "read += entries.length;",
@@ -567,7 +562,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a path in the working folder is said relative",
 		file: `${F}/file-open.ts`,
-		find: "if (working !== undefined && path !== working && inside(working)) return below(working);",
+		find: 'if (working !== undefined && working.length > 0) return working.join("/");',
 		replace: "",
 		tests: OPEN,
 		fails: "src/app.ts said relative",
@@ -577,7 +572,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${F}/file-source.ts`,
 		find: 'score: step.prefix === "" ? found.entries.length + 1 : 0,',
 		replace: "score: 0,",
-		tests: PATHS,
+		tests: PATHS_STAND_INS,
 		fails: "the folder listed, first",
 	},
 	{
@@ -585,7 +580,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/transcript/suggestions.tsx",
 		find: 'if (item.kind === "mention" && item.continueWith !== undefined && goesOn(event)) {',
 		replace: "if (false) {",
-		tests: PATHS,
+		tests: PATHS_STAND_INS,
 		fails: "@../other/",
 	},
 	{
@@ -615,8 +610,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a link to a folder is offered as a folder",
 		file: `${F}/complete.ts`,
-		find: 'return info.value.kind === "directory" ? "directory" : "file";',
-		replace: 'return "file";',
+		find: 'return { kind: info.value.kind === "directory" ? "directory" : "file", placed',
+		replace: 'return { kind: "file", placed',
 		tests: COMPLETE,
 		fails: "a link to a folder is a folder",
 	},
@@ -699,6 +694,46 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "<CodeText code={text} language={undefined} />",
 		tests: ["plugins/files/test/text-viewer.test.tsx"],
 		fails: "the file's keywords in the keyword color",
+	},
+	{
+		rule: "a link's chip is the file it leads to: one file, one key",
+		file: `${F}/file-source.ts`,
+		find: "const path = placed ?? listed;",
+		replace: "const path = listed;",
+		tests: SERVER,
+		fails: "a link's chip is what it leads to",
+	},
+	{
+		rule: "an answer's path names the file as the machine answered it",
+		file: `${F}/file-path.ts`,
+		find: "const answered = { machine, path: checked };",
+		replace: "const answered = subject;",
+		tests: [`${F}/test/file-path.test.ts`],
+		fails: "the machine's spelling",
+	},
+	{
+		rule: "a link target past what an answer carries is left out of a completion",
+		file: `${F}/complete.ts`,
+		find: "if (checkValue(PlacedFilePath, placed) !== undefined) return undefined;",
+		replace: "",
+		tests: COMPLETE,
+		fails: "the long link left out",
+	},
+	{
+		rule: "an answer names nothing for a file past what a mention carries",
+		file: `${F}/file-path.ts`,
+		find: "return checkValue(FileSubject, answered) === undefined ? answered : undefined;",
+		replace: "return answered;",
+		tests: [`${F}/test/file-path.test.ts`],
+		fails: "no invalid subject",
+	},
+	{
+		rule: "a share's root typed without its last separator is named by the text as typed",
+		file: `${F}/file-source.ts`,
+		find: '...typedAs(step.prefix === "" ? query : step.typed, label),',
+		replace: "...typedAs(step.typed, label),",
+		tests: [`${F}/test/file-source.test.ts`],
+		fails: "\\\\server\\share",
 	},
 ];
 

@@ -19,7 +19,8 @@
 // reaching its `make`); for every caller, that every part's registration is still that one (an uninstall, a reinstall
 // or a reload of its plugin refuses it; another plugin's reload doesn't), the tree's rules (the parent and every
 // workspace above it there, a leaf holds no workspaces nor a thing of a kind that only shapes workspaces made below
-// (`appliesBelow`), one `override` thing per workspace) and the workspace kind's requirements (`requires.ts`). When a
+// (`appliesOnlyBelow`), one `override` thing per workspace) and the workspace kind's requirements (`requires.ts`); a
+// leaf is made with no thing of such a kind either (checked with the kinds, before any `making`). When a
 // `making` throws or the commit is refused, every part whose `making` started has its kind's `deleted` run as the
 // lifecycle's `pi.things.retire` job (started under the store's own context, so a cancelled call still clears what it
 // prepared); a part whose `making` never started clears nothing, and no `made` runs. A thing server code keeps with a
@@ -56,7 +57,7 @@ import type { MadeAs, PendingMake, PendingMakesRun } from "./pending-makes.ts";
 import { type AsServer, checkRequirements, type Requirement, runChecks } from "./requires.ts";
 import type { Rung } from "./rungs.ts";
 import { type Changes, NO_VIEW, opensColumnsOf } from "./tables.ts";
-import { type Made, makeRefusal, makeWorkspaceRefusal, type TreeWrites } from "./tree.ts";
+import { belowRefusal, type Made, makeRefusal, makeWorkspaceRefusal, type TreeWrites } from "./tree.ts";
 import type { WorkspaceKindInfo } from "./workspace.ts";
 
 /**
@@ -68,6 +69,8 @@ export type MakeStore = {
 	workspaceKinds(): ReadonlyMap<KindName, TableItem<WorkspaceKindInfo>>;
 	hooks(): ReadonlyMap<KindName, TableItem<KindHook>>;
 	write<R>(fn: (tx: Tx, changes: Changes) => Promise<R>, ctx: Ctx<P4Principal>, checked?: Checked): Promise<R>;
+	/** Refuses while a restore is under way (`restores.ts`): a make's entry, before anything is prepared. */
+	refuseWrite(): void;
 	/** Why `caller` may not make kind `kind` in `workspace` now (one question of the World, not live): none, they may. */
 	makeRefusal(
 		workspace: WorkspaceId,
@@ -95,6 +98,8 @@ export type MakeRequest<O extends "thing" | "workspace" = "thing" | "workspace">
 	readonly input: unknown;
 	readonly by: Source;
 	readonly caller?: Caller;
+	/** A server make in Pi with no derived id (`ThingsStore.make`). */
+	readonly fixed?: true;
 	/**
 	 * A thing make's only (`ThingsStore.make`): the id derived from its key (`keyed-make.ts`), whose claim and wait keep
 	 * any other make of it away; none: a new one.
@@ -139,6 +144,8 @@ export async function make<O extends "thing" | "workspace">(
 		structure: (reads, made, target) => refusalOf(store, reads, made, target),
 	},
 ): Promise<MadeId<O>> {
+	// Nothing of a make runs while a restore is under way (its `making`, its pending job); the commit checks again.
+	store.refuseWrite();
 	// The kind as its plugin registered it, read before the first wait: its data (`target`) and its hooks contribution,
 	// the registration the make keeps to (a kind's data and hooks come from one contributor, so a reload or an
 	// uninstall replaces the contribution; another plugin's reload leaves it, as `one.ts` keys).
@@ -197,7 +204,10 @@ export async function make<O extends "thing" | "workspace">(
 						),
 					);
 		// Things a workspace is made with: its kind's `making`'s (`newId` made a workspace's id).
-		const things = await prepareThings(store, thing as WorkspaceId, answer.things, request.by, parts, ctx);
+		const things =
+			target.kind === "workspace"
+				? await prepareThings(store, thing as WorkspaceId, target.info, answer.things, request.by, parts, ctx)
+				: [];
 		// Just before the commit: what no commit can read (the workspace kind's own checks).
 		await runChecks(answer.requires, store.asServer, ctx);
 		const made: Made = {
@@ -207,7 +217,7 @@ export async function make<O extends "thing" | "workspace">(
 			opensApp: answer.opensApp,
 			showsThings: answer.showsThings,
 			private: answer.private,
-			fixed: false,
+			fixed: request.fixed ?? false,
 			plugin: target.plugin,
 		};
 		const stands = await store.write(
@@ -327,15 +337,17 @@ async function prepare<A>(
 }
 
 /**
- * The things `things` new workspace `workspace` is made with, by `by` (target §8: fixed ones and starter things), added
- * to `parts`, then each prepared in turn (its kind's `making`). Before any of their `making` starts, each gets a new
- * id, and its kind's data and hooks are read in one step with its input's check, the registration the make keeps to
- * (`unchanged`); refused (`invalid`): a kind no plugin registers now, two of one kind, an input its kind's schema
- * refuses.
+ * The things `things` new workspace `workspace` of workspace kind `holder` is made with, by `by` (target §8: fixed ones
+ * and starter things), added to `parts`, then each prepared in turn (its kind's `making`). Before any of their `making`
+ * starts, each gets a new id, and its kind's data and hooks are read in one step with its input's check, the
+ * registration the make keeps to (`unchanged`); refused (`invalid`): a kind no plugin registers now, two of one kind,
+ * an input its kind's schema refuses, a kind that only shapes workspaces made below in a leaf (`belowRefusal`, as a
+ * make there is: the new workspace's kind is the registration the make keeps to).
  */
 async function prepareThings(
 	store: MakeStore,
 	workspace: WorkspaceId,
+	holder: WorkspaceKindInfo,
 	things: readonly WorkspaceThing[],
 	by: Source,
 	parts: Part[],
@@ -347,6 +359,7 @@ async function prepareThings(
 		kinds.add(kind.name);
 		const registered = store.kinds().get(kind.name);
 		if (registered === undefined) throw invalid("args", `things: no kind ${kind.name} for a workspace's thing`);
+		belowRefusal(registered.value, holder, workspace);
 		checkInput(registered.value.input, input, kind.name);
 		// A thing the workspace is made with: its id is made here.
 		const thing = uuidv7() as ThingId;

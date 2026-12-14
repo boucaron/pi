@@ -14,6 +14,7 @@ import {
 	type KindName,
 	lit,
 	obj,
+	opt,
 	type P4Principal,
 	type PluginFacet,
 	type Provider,
@@ -42,8 +43,8 @@ import { Board } from "../../../test/things/kinds.ts";
 import type { World } from "../../../test/things/world.ts";
 import { vaultRoot, vaultWorld } from "../../../test/vault-world.ts";
 import { ModelProviderTypes } from "../contract.server.ts";
-import { LoginSourceInfo, ModelProviderInput, ModelProviderV1, type ProviderId } from "../contract.ts";
-import { modelProviderFlow, type SignInLabels } from "../credential-flows.ts";
+import { LoginSourceInfo, ModelProviderInput, ModelProviderV1, ModelProviderV2, type ProviderId } from "../contract.ts";
+import { labelsOf, piAiFlow, type SignInLabels } from "../credential-flows.ts";
 import type { ProviderSignIn } from "../own.server.ts";
 import { providersPlugin } from "../plugin.ts";
 import providersFacet from "../server.ts";
@@ -68,7 +69,11 @@ export function testProviderKind(name: string) {
 				]),
 			),
 		)
-		.evolve((e) => e.state("source", LoginSourceInfo), { input: ModelProviderInput });
+		.evolve((e) => e.state("source", union([LoginSourceInfo, obj({ kind: lit("radius") })])), {
+			input: obj({ attempt: opt(AttemptId), source: opt(lit("radius")) }),
+		})
+		.evolve((e) => e.state("source", LoginSourceInfo), { input: ModelProviderInput })
+		.evolve((e) => e, { implements: ModelProviderV2 });
 }
 
 /** A person's principal. */
@@ -210,7 +215,7 @@ async function startProvidersServer(
 				context,
 			);
 			// A thing of a model provider kind: the test's model provider.
-			return ids.thing(made, ModelProviderV1);
+			return ids.thing(made, ModelProviderV2);
 		},
 		thing: async () => {
 			const made = await things.make(
@@ -218,7 +223,7 @@ async function startProvidersServer(
 				context,
 			);
 			// The store tests' model provider: the store keys its rows by any thing's id.
-			return ids.thing(made, ModelProviderV1);
+			return ids.thing(made, ModelProviderV2);
 		},
 		restart: async () => {
 			await stop();
@@ -281,7 +286,7 @@ function testFacet(providers: readonly TestProvider[]) {
 		);
 		self.contribute(
 			CredentialFlows,
-			providers.map(({ flow, provider }) => modelProviderFlow(flow, signInLabels(provider), async () => provider)),
+			providers.map(({ flow, provider }) => piAiFlow(flow, labelsOf(signInLabels(provider)), async () => provider)),
 		);
 	});
 }

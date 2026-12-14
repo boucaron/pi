@@ -24,7 +24,7 @@ export const messages = radiusPlugin.messages({
 		signOut: "Sign out of Radius",
 		signOutTitle: "Sign this Pi out of Radius?",
 		signOutHint:
-			"Linked Radius models, tools, machines and remote access stop until you sign in again. Model providers with their own sign-in keep working.",
+			"Radius models, tools, machines and remote access stop until you sign in again. Model providers with their own sign-in keep working.",
 		signOutConfirm: "Sign out",
 		setupTitle: "Radius",
 		setupWhy: "Open this Pi from anywhere, with Radius models, your machines and backups.",
@@ -44,7 +44,7 @@ export const messages = radiusPlugin.messages({
 		copy: "Copy",
 		copyCommand: "Copy the command",
 		ownerOnly: "Only an owner of this Pi can sign it in to Radius.",
-		ownerOnlyMachines: "Only an owner of this Pi can change which Radius machines show in Pi.",
+		ownerOnlyMachines: "Only an owner of this Pi can add machines at Radius or change which of them show in Pi.",
 		notSignedIn: "This Pi isn't signed in to Radius. An owner signs it in at Settings → Radius.",
 		accountFailed: "Your Radius account didn't let this Pi in. Sign in to Radius again at Settings → Radius.",
 		unreachable: "Radius can't be reached from this machine. Check the network.",
@@ -58,6 +58,12 @@ export const messages = radiusPlugin.messages({
 		modelsHint:
 			"Adds a model provider that uses this sign-in. Deleting the provider turns this off. Turning this off removes only that provider.",
 		ownerOnlyModels: "Only an owner of this Pi can turn Radius models on or off.",
+		modelsTitle: "Radius models",
+		modelsSignedIn: "Signed in through Global → Radius",
+		modelsSignedOut: "Global → Radius needs a sign-in",
+		modelsSignIn: "Radius models use this Pi's sign-in: sign in under Global → Radius.",
+		/** Radius's models in Pi while pi-ai's Radius provider can't be read. */
+		modelsUnlisted: "Radius's models can't be listed right now.",
 		toolsSwitch: "Add Radius tools to Pi",
 		toolsHint:
 			"An MCP server named radius shows in Pi while this Pi is signed in to Radius, so agents can use Radius's tools. Deleting it in Pi turns this off. Turning this off deletes it.",

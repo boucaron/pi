@@ -5,14 +5,14 @@
 // (`server.ts`).
 
 import { arr, editor, type JsonObject, obj, opt, plugin, str } from "@earendil-works/p4/v1";
-import { type ModelId, ModelProviderV1, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
+import { type ModelId, ModelProviderV2, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
 
 /** The maker of the test model provider's names (its plugin name, target §2 "Names"). */
 export const fauxPlugin = plugin("pi.test-model-provider");
 
 /** The test model provider kind. */
 export const FauxModelProvider = fauxPlugin.thing("faux", {
-	implements: ModelProviderV1,
+	implements: ModelProviderV2,
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	ticks: {},

@@ -2,14 +2,14 @@
 // `workspacePage` workspaces of a workspace kind (target §8), `pluginTitle` how to head a plugin's kinds in the add
 // dialog, and `useThing`/`useWorkspace` hold one thing or workspace by id. What a Settings face shows around a kind's
 // own parts (Share, the Manage rows) is the kind's `face` (`ThingFace`, `WorkspaceFace`), an interface's owner's for
-// the kinds implementing it (`interfaceHeading`), else derived from the kind (`thingFaceOf`, `workspaceFaceOf`); a
-// kind with no view of its own is configuration (`isConfiguration`), which a workspace kind's "+ New" may fold. A
-// kind's views and its Settings parts get the thing as the person reads it (`ThingViewProps.held`, a `Held` snapshot
-// with the members the registration names in `read`): `thingPage` holds it and draws loading, unavailable and failed
-// itself, so a view renders only once its hold is ready; its hosts key it by its target (another thing is another mount:
-// `HostedShown`, `ThingPart`). Every call of a facet's setup goes into the facet's one contribution to
-// `pi.things.pages` (the collector, target §19); the first by plugin name wins a kind, a second is
-// reported. Tokens, data and hooks, in the base's page code (`/v1/web`).
+// the kinds implementing it (`interfaceHeading`), else derived from the kind (`thingFaceOf`, `workspaceFaceOf`); a kind
+// its page registration says is configuration (`configuration: true`, `isConfiguration`) is shared through its place,
+// and a workspace kind's "+ New" may fold it. A kind's views and its Settings parts get the thing as the person reads
+// it (`ThingViewProps.held`, a `Held` snapshot with the members the registration names in `read`): `thingPage` holds it
+// and draws loading, unavailable and failed itself, so a view renders only once its hold is ready; its hosts key it by
+// its target (another thing is another mount: `HostedShown`, `ThingPart`). Every call of a facet's setup goes into the
+// facet's one contribution to `pi.things.pages` (the collector, target §19); the first by plugin name wins a kind, a
+// second is reported. Tokens, data and hooks, in the base's page code (`/v1/web`).
 
 import type {
 	Contract,
@@ -158,6 +158,13 @@ export type ThingPageParts<
 	readonly hiddenLine?: MessageData;
 	/** What its Settings face shows around its parts (see `ThingFace`); left out, its interface's, else derived. */
 	readonly face?: ThingFace;
+	/**
+	 * `true` for configuration: it shapes how the places below work (coding tools, instructions, session defaults, a
+	 * login), against content people open and work in (a notebook; left out, as with no parts). Configuration is shared
+	 * through its place (no Share of its own by default, `thingFaceOf`) and a workspace kind's "+ New" may fold it
+	 * (`WorkspacePageParts`' `configuration`: a session's).
+	 */
+	readonly configuration?: true;
 };
 
 /** A row of a Settings face's Manage a host may offer (`Settings`' `manage`), Opens with among them. */
@@ -168,9 +175,9 @@ export type ThingManage = Extract<SettingsManage, "move" | "delete">;
 
 /**
  * What a thing's Settings face shows around its kind's own parts (target §5): Share (its parties and invites) and the
- * Manage rows that make sense for the kind. Left out, each is derived: Share where the kind has a view of its own (a
- * content kind: a notebook, a guestbook; a configuration kind, with none, is shared through its place), Manage Delete
- * alone for an `override` kind (one is made where it applies: moving it makes no sense), else Move and Delete.
+ * Manage rows that make sense for the kind. Left out, each is derived: Share for a content kind (a notebook, a
+ * guestbook; a configuration kind, `isConfiguration`, is shared through its place), Manage Delete alone for an
+ * `override` kind (one is made where it applies: moving it makes no sense), else Move and Delete.
  */
 export type ThingFace = { readonly share?: boolean; readonly manage?: readonly ThingManage[] };
 
@@ -201,12 +208,13 @@ const DELETE_ONLY: readonly ThingManage[] = ["delete"];
 const MOVE_AND_DELETE: readonly ThingManage[] = ["move", "delete"];
 
 /**
- * Whether a thing kind registered as `page` (none: a kind no plugin registers on the page) is configuration: it has no
- * view of its own (coding tools, instructions), against content (a notebook). What Share derives from (`thingFaceOf`)
- * and what a place's "+ New" folds where its workspace kind asks (`workspacePage`'s `configuration`).
+ * Whether a thing kind registered as `page` is configuration, as its registration says (`ThingPageParts`'
+ * `configuration`); a kind no plugin registers on the page (none) counts as configuration, having nothing of its own
+ * to show. What Share derives from (`thingFaceOf`) and what a place's "+ New" folds where its workspace kind asks
+ * (`workspacePage`'s `configuration`).
  */
 export function isConfiguration(page: ThingPage | undefined): boolean {
-	return (page?.views.length ?? 0) === 0;
+	return page?.configuration ?? true;
 }
 
 /** The face of a workspace kind registered as `page`: its own `face`, each part left out every one. */
@@ -255,6 +263,8 @@ export type ThingPage = {
 	readonly make?: ComponentType<MakeProps<unknown>>;
 	readonly hiddenLine?: MessageData;
 	readonly face?: ThingFace;
+	/** Whether it is configuration (`ThingPageParts`' `configuration`, `false` when left out). */
+	readonly configuration: boolean;
 };
 
 /** Every kind's page entry, by kind name (the first by plugin name wins a kind; a second is reported). */
@@ -284,11 +294,18 @@ export function thingPage<
 >(self: FacetSelf, Kind: K, parts?: ThingPageParts<K, Vs, SR, TR>): void {
 	if (parts === undefined) {
 		collect(self, ThingPages, [
-			{ kind: Kind.name, info: Kind.info, contract: Kind.contract, reads: NO_READS, views: [] },
+			{
+				kind: Kind.name,
+				info: Kind.info,
+				contract: Kind.contract,
+				reads: NO_READS,
+				views: [],
+				configuration: false,
+			},
 		]);
 		return;
 	}
-	const { title, icon, settings, status, make, hiddenLine, face } = parts;
+	const { title, icon, settings, status, make, hiddenLine, face, configuration } = parts;
 	// `ThingViews` checked each entry against its own piece and read set.
 	const views = parts.views as unknown as readonly ThingView<K, unknown>[];
 	const reads = new Map<string, readonly string[]>();
@@ -312,6 +329,7 @@ export function thingPage<
 		...(make === undefined ? {} : { make: make.component as ComponentType<MakeProps<unknown>> }),
 		...(hiddenLine === undefined ? {} : { hiddenLine }),
 		...(face === undefined ? {} : { face }),
+		configuration: configuration ?? false,
 	};
 	collect(self, ThingPages, [entry]);
 }
@@ -371,13 +389,15 @@ function holding<K extends AnyKind, P>(
 	return function HeldThingView({ workspace, thing, route }: HostedThingProps & { readonly route: ViewRoute<P> }) {
 		// The view host draws a kind's view only for a thing of that kind.
 		const own = thing as IdOf<K>;
-		return drawn(useNamedHeld(name, Kind.contract, paramsOf<K>(workspace, own), read), (held) =>
-			createElement(View, {
-				workspace,
-				thing: own,
-				held,
-				route,
-			}),
+		return drawn(
+			useNamedHeld<K["contract"], Read<K["contract"]>>(name, Kind.contract, paramsOf<K>(workspace, own), read),
+			(held) =>
+				createElement(View, {
+					workspace,
+					thing: own,
+					held,
+					route,
+				}),
 		);
 	};
 }
@@ -398,7 +418,7 @@ function holdingSettings<K extends AnyKind, R extends Read<K["contract"]>>(
 	return function HeldSettings({ workspace, thing, readOnly }: SettingsPartTarget) {
 		// A kind's Settings part is drawn only for a thing of that kind.
 		const own = thing as IdOf<K>;
-		const hold = useNamedHeld(name, Kind.contract, paramsOf<K>(workspace, own), read);
+		const hold = useNamedHeld<K["contract"], R>(name, Kind.contract, paramsOf<K>(workspace, own), read);
 		if (hold.kind === "unavailable") return null;
 		return drawn(hold, (held) =>
 			createElement(part.component, {

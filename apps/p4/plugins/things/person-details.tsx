@@ -21,13 +21,16 @@ import {
 	useLinks,
 	useMe,
 	useMessages,
+	useNames,
 	usePerson,
+	useTargetNames,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import { createContext, memo, type ReactNode, useContext, useMemo } from "react";
+import { ErrorLine } from "./error-line.tsx";
 import { page } from "./page-messages.ts";
-import { type Joined, joinedBy, type PeopleTexts, useManagingWorkspace, usePeopleTexts } from "./people-lines.ts";
-import { PersonActs, PersonRoles, useSignInsByPerson } from "./person-manage.tsx";
+import { type Joined, joinedBy, type PeopleTexts, usePeopleTexts } from "./people-lines.ts";
+import { PersonActs, PersonRoles, signInsOf, useSignInsByPerson } from "./person-manage.tsx";
 import { TitleInPlace } from "./title-in-place.tsx";
 
 /** What the person's hold reads: their info and groups (the first answer carries them). */
@@ -54,6 +57,7 @@ export function PersonDetails({ person }: { readonly person: PersonId }) {
 	const shared = usePageHold(person);
 	const own = usePerson(useAdmitted(shared === undefined ? person : undefined), GROUPS);
 	const hold = shared ?? own;
+	if (hold.kind === "failed") return <ErrorLine text={hold.error} />;
 	return hold.kind === "ready" ? <Details person={hold.held} /> : null;
 }
 
@@ -100,6 +104,21 @@ function Details({ person }: { readonly person: Held<typeof Person, typeof GROUP
 	const texts = usePeopleTexts();
 	const me = useMe();
 	const { info, groups } = person.data;
+	// Joined once per change of the groups, not at every render.
+	const joined = useMemo(() => joinedBy(groups.rows, (row) => row.group), [groups.rows]);
+	// The workspaces managing them, named in one call over the list (a workspace off the reader's paths stays unnamed).
+	const managers = useMemo(
+		() => [
+			...new Set(joined.flatMap(({ row }) => (row.managedBy.kind === "workspace" ? [row.managedBy.workspace] : []))),
+		],
+		[joined],
+	);
+	const managing = useTargetNames({ workspaces: managers });
+	const names = useNames();
+	const managerName = (managedBy: PersonGroup["managedBy"]) => {
+		const row = managedBy.kind === "workspace" ? managing.workspaces.get(managedBy.workspace) : undefined;
+		return row === undefined ? undefined : names.place(row.kind, row.name);
+	};
 	const groupsPart = (
 		<>
 			<RowHeading>{t("groups")}</RowHeading>
@@ -107,17 +126,22 @@ function Details({ person }: { readonly person: Held<typeof Person, typeof GROUP
 				<RowNote data={{ "data-things-person-groups": "" }}>{t("noGroups")}</RowNote>
 			) : (
 				<RowList data={{ "data-things-person-groups": "" }}>
-					{joinedBy(groups.rows, (row) => row.group).map((joined) => (
-						<GroupRow joined={joined} key={joined.row.group} texts={texts} />
+					{joined.map((joined) => (
+						<GroupRow
+							joined={joined}
+							key={joined.row.group}
+							manager={managerName(joined.row.managedBy)}
+							texts={texts}
+						/>
 					))}
 				</RowList>
 			)}
 		</>
 	);
-	const managing = me?.kind === "person" && me.owner && me.person !== info.person;
+	const owning = me?.kind === "person" && me.owner && me.person !== info.person;
 	return (
 		<div data-things-person-details={info.person}>
-			{managing ? <Managed groups={groupsPart} id={info.person} /> : groupsPart}
+			{owning ? <Managed groups={groupsPart} id={info.person} /> : groupsPart}
 		</div>
 	);
 }
@@ -134,6 +158,9 @@ function Managed({ id, groups }: { readonly id: PersonId; readonly groups: React
 	const row = listed.kind === "ready" ? listed.rows.find((each) => each.person === id) : undefined;
 	return (
 		<>
+			{/* Their row or their sign-ins refused: why, where the roles and acts would be. */}
+			<ErrorLine failure={listed.kind === "failed" ? listed.error : undefined} />
+			<ErrorLine text={signIns.kind === "failed" ? signIns.error : undefined} />
 			{row === undefined ? null : (
 				<div data-things-person-manage={id}>
 					<RowHeading>{t("roles")}</RowHeading>
@@ -143,17 +170,27 @@ function Managed({ id, groups }: { readonly id: PersonId; readonly groups: React
 			{groups}
 			{row === undefined ? null : (
 				<div data-things-person-acts={id}>
-					<PersonActs row={row} signIns={signIns.get(id)} />
+					<PersonActs row={row} signIns={signInsOf(signIns, id)} />
 				</div>
 			)}
 		</>
 	);
 }
 
-/** One of the person's groups: its name, who manages it and how they came in; it opens the group's page at its home. */
-function GroupRow({ joined, texts }: { readonly joined: Joined<PersonGroup>; readonly texts: PeopleTexts }) {
+/**
+ * One of the person's groups: its name, who manages it (`manager`: the managing workspace's name, `undefined` off the
+ * reader's paths or while it loads) and how they came in; it opens the group's page at its home.
+ */
+const GroupRow = memo(function GroupRow({
+	joined,
+	manager,
+	texts,
+}: {
+	readonly joined: Joined<PersonGroup>;
+	readonly manager: string | undefined;
+	readonly texts: PeopleTexts;
+}) {
 	const links = useLinks();
-	const workspace = useManagingWorkspace(joined.row.managedBy);
 	const { group, home } = joined.row;
 	return (
 		<ValueRow
@@ -161,7 +198,7 @@ function GroupRow({ joined, texts }: { readonly joined: Joined<PersonGroup>; rea
 			Icon={GroupIcon}
 			label={joined.row.name}
 			onChoose={() => links.open({ kind: "group", workspace: home, group })}
-			value={`${texts.manager(joined.row.managedBy, workspace)} · ${texts.sources(joined.sources)}`}
+			value={`${texts.manager(joined.row.managedBy, manager)} · ${texts.sources(joined.sources)}`}
 		/>
 	);
-}
+});

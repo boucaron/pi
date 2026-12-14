@@ -45,6 +45,8 @@
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
 	white-space: pre-wrap;
+	-webkit-user-select: text;
+	user-select: text;
 }
 
 /* A thought as a row of its own (detail 3 and 4): its line, then the whole of it while open; the chevron points up. */
@@ -68,6 +70,8 @@
 	gap: var(--semantic-dimension-space-gap-x-small);
 	padding-inline-start: var(--semantic-dimension-space-padding-large);
 	min-inline-size: 0;
+	-webkit-user-select: text;
+	user-select: text;
 }
 
 .cardHead {
@@ -103,9 +107,20 @@
 	min-inline-size: 0;
 }
 
+.failure {
+	-webkit-user-select: text;
+	user-select: text;
+}
+
 /* No press travel on a message's bubble while a press opens nothing (Ramiz's, p3: the message menu is a later step). */
 .bubble {
 	--semantic-dimension-travel-press: 0;
+}
+
+.saidText,
+.agentText {
+	-webkit-user-select: text;
+	user-select: text;
 }
 
 /* Keeps the message's line breaks; the bubble sets the font and wraps long words. */
