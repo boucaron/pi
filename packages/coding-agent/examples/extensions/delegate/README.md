@@ -25,7 +25,8 @@ steps do not, and the child gets one focused instruction instead of the parent's
 - **Uniform children**: every level uses the same loader shape and gets compaction, so a child behaves
   like the parent rather than like a specially configured last level. Recursion stops at the depth guard.
 - **Interaction with the child**: `/child <message>` steers a child that is still running, or continues
-  the finished one; `/child-cancel` stops it; `/child-log` writes its transcript to a file.
+  the finished one; `/child-cancel` stops it; `/child-detail` develops the newest line in full; `/child-log`
+  writes its transcript to a file.
 - **Live output in the parent**: the child's text deltas are bridged into the tool call via
   `onUpdate`, so progress appears inside the parent's tool card.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
@@ -36,6 +37,12 @@ steps do not, and the child gets one focused instruction instead of the parent's
   so a long child cannot grow memory without limit. None of this
   enters the parent session — the widget is display state and is cleared when the child finishes.
   With `hasUI: false` (print mode) the widget is skipped entirely.
+- **Developing one line**: the panel keeps one line per entry, which is too little to tell a slow step from
+  a stuck one. `/child-detail` develops the newest entry over up to 14 lines — the tail is what matters, so
+  earlier lines are dropped and counted instead of scrolled past — and draws it as a component rather than a
+  string array, which is what lets it outgrow the 10 lines the TUI keeps for a widget. Press it again for the
+  compact panel back. It reaches the view while the child runs; once the run ends the panel is cleared and
+  there is nothing left to develop.
 - **Nested activity, relayed up**: a grandchild has no screen of its own either, so each level reports what
   it sees to the level above through a registry keyed by session manager, and the parent draws it one level
   deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
@@ -86,6 +93,7 @@ instruction under "Return format the caller expects:". Omit it and the child rec
 
 ```text
 /child use rg instead of find
+/child-detail
 /child-cancel
 /child-log
 ```
@@ -96,7 +104,8 @@ a new turn; once the run is over it calls `prompt()` and the child keeps its own
 commands run immediately even while the parent streams, so the steering is usable mid-run.
 
 `/child-log` writes the child's transcript (user, assistant, thinking, tool calls and results, one line
-each) to a file in the temp directory and reports the path.
+each) to a file in the temp directory and reports the path. While a view is live it appends the newest
+entry's whole text under "## Newest": the part that does not fit a line, for reading after the run.
 
 ### The depth limit
 

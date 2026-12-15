@@ -122,8 +122,20 @@ function createCommandContext(
 	} as unknown as ExtensionCommandContext;
 }
 
-/** The widget setter a UI context exposes, so tests can type the mock they pass in. */
-type WidgetSetter = (key: string, lines?: string[] | undefined) => void;
+/** The developed view: a component the TUI renders, so a test renders it to read its lines. */
+interface DetailComponent {
+	render(width: number): readonly string[];
+}
+
+/** The widget setter a UI context exposes, so tests can type the mock they pass in. The developed view
+ * arrives as a component factory rather than as lines, which is what lets it outgrow the TUI's line cap. */
+type WidgetSetter = (
+	key: string,
+	content?: string[] | ((tui: object, theme: object) => DetailComponent) | undefined,
+) => void;
+
+/** Lines the developed view may take, mirroring DETAIL_LINES in the example. */
+const DETAIL_LINES = 14;
 
 function createContext(
 	sessionManager: object,
@@ -250,6 +262,15 @@ describe("delegate example extension", () => {
 	/** Widget snapshots, skipping the final clear (which passes undefined). */
 	function widgetLines(setWidget: Mock<WidgetSetter>): string[][] {
 		return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
+	}
+
+	/** Render the developed view a setWidget call carries, so a test can read its lines. */
+	function detailLines(setWidget: Mock<WidgetSetter>, width = 80): readonly string[] {
+		const factory = [...setWidget.mock.calls]
+			.map((call) => call[1])
+			.find((content): content is (tui: object, theme: object) => DetailComponent => typeof content === "function");
+		if (!factory) throw new Error("no developed view was drawn");
+		return factory({}, {}).render(width);
 	}
 
 	/** A registered command by name, so a test can drive it directly. */
@@ -1487,6 +1508,149 @@ describe("delegate example extension", () => {
 			).rejects.toThrow("provider failed");
 
 			expect(setWidget.mock.calls.some(([, lines]) => lines === undefined)).toBe(false);
+		});
+	});
+
+	/** `/child-detail` develops the newest entry: the panel keeps one line of it, this shows the whole text. */
+	describe("developed child view", () => {
+		/** A run held open, so a command reaches a view that is still drawn. The run is awaited far enough for
+		 * the child session to exist and its handle to be registered, which is what the commands look up. */
+		async function openRun(
+			events: unknown[],
+			messages?: FakeChild["state"]["messages"],
+		): Promise<{
+			setWidget: Mock<WidgetSetter>;
+			manager: object;
+			notify: ReturnType<typeof vi.fn>;
+			release: () => void;
+			run: Promise<unknown>;
+		}> {
+			let release!: () => void;
+			const blocking = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const setWidget = vi.fn<WidgetSetter>();
+			const notify = vi.fn();
+			const manager: object = {};
+			stubChild({ text: "answer", promptWait: blocking, events, messages });
+			const run = tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(manager, { hasUI: true, setWidget }),
+			);
+			await new Promise((resolve) => setImmediate(resolve));
+			return { setWidget, manager, notify, release, run };
+		}
+
+		const thinkingLine = (index: number) => `line ${index}`;
+		const longThinking = Array.from({ length: 20 }, (_, index) => thinkingLine(index)).join("\n");
+
+		it("develops the newest child line over more lines than the panel keeps", async () => {
+			const { setWidget, manager, notify, release, run } = await openRun([
+				{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: longThinking } },
+			]);
+
+			await command("child-detail").handler("", createCommandContext(manager, { notify }));
+
+			const lines = detailLines(setWidget);
+			// Label, the count of what scrolled off, and the last DETAIL_LINES lines. Twenty lines wrapped at 80
+			// columns stay twenty, so six are dropped and counted instead of hidden.
+			expect(lines).toHaveLength(DETAIL_LINES + 2);
+			expect(lines[0]).toBe("~ thinking (L1)");
+			expect(lines[1]).toBe("... 6 earlier");
+			expect(lines.at(-1)).toBe(thinkingLine(19));
+
+			release();
+			await run;
+		});
+
+		it("develops a finished tool call with its output", async () => {
+			const { setWidget, manager, notify, release, run } = await openRun([
+				{ type: "tool_execution_start", toolCallId: "inner", toolName: "read", args: { path: "src/a.ts" } },
+				{
+					type: "tool_execution_end",
+					toolCallId: "inner",
+					result: { content: [{ type: "text", text: "the whole file contents" }] },
+					isError: false,
+					durationMs: 120,
+				},
+			]);
+
+			await command("child-detail").handler("", createCommandContext(manager, { notify }));
+
+			const lines = detailLines(setWidget);
+			expect(lines[0]).toBe("v read src/a.ts (L1) (0.1s)");
+			expect(lines.at(-1)).toBe("the whole file contents");
+
+			release();
+			await run;
+		});
+
+		it("toggles back to the compact panel", async () => {
+			const { setWidget, manager, notify, release, run } = await openRun([
+				{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: longThinking } },
+			]);
+
+			await command("child-detail").handler("", createCommandContext(manager, { notify }));
+			await command("child-detail").handler("", createCommandContext(manager, { notify }));
+
+			expect(notify).toHaveBeenLastCalledWith("Back to the compact panel.", "info");
+			const shown = setWidget.mock.calls.at(-1)?.[1];
+			expect(shown).toContainEqual(`~ thinking ${thinkingLine(19)}`);
+
+			release();
+			await run;
+		});
+
+		it("warns when there is no child activity to develop", async () => {
+			const notify = vi.fn();
+
+			await command("child-detail").handler("", createCommandContext({}, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child activity to develop.", "warning");
+		});
+
+		it("has nothing to develop once the run ended", async () => {
+			const manager = {};
+			const notify = vi.fn();
+			stubChild({
+				text: "answer",
+				events: [
+					{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: longThinking } },
+				],
+			});
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(manager, { hasUI: true, setWidget: vi.fn() }),
+			);
+
+			await command("child-detail").handler("", createCommandContext(manager, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child activity to develop.", "warning");
+		});
+
+		it("appends the newest entry's whole text to the transcript file", async () => {
+			const { manager, notify, release, run } = await openRun(
+				[{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: longThinking } }],
+				[fauxAssistantMessage("the child looked around")],
+			);
+			await command("child-log").handler("", createCommandContext(manager, { notify }));
+
+			const message = notify.mock.calls[0][0] as string;
+			const path = message.slice(message.lastIndexOf(" ") + 1);
+			const contents = readFileSync(path, "utf8");
+			expect(contents).toContain("the child looked around");
+			expect(contents).toContain("## Newest");
+			expect(contents).toContain(thinkingLine(19));
+			rmSync(path);
+
+			release();
+			await run;
 		});
 	});
 
