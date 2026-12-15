@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
+import type { Usage } from "@earendil-works/pi-ai/compat";
 import { DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
 import type {
@@ -45,6 +47,19 @@ interface FakeChild {
 	dispose(): void;
 }
 
+/** What the extension did to the fake child, so a test can assert on it. */
+interface FakeChildCalls {
+	abort: Mock<() => void>;
+	subscribe: Mock<(listener: (event: unknown) => void) => void>;
+	prompts: string[];
+	steered: string[];
+	onPromptStart: ((text: string) => void) | undefined;
+	/** Every listener subscribed, in order: a test drives one after the run has returned. */
+	listeners: Array<(event: unknown) => void>;
+	/** One unsubscribe per subscription, so a test can prove the extension detached one. */
+	unsubscribed: Mock<() => void>[];
+}
+
 interface CreateOptions {
 	sessionManager: SessionManager;
 	resourceLoader: unknown;
@@ -69,11 +84,20 @@ interface FakeCommand {
 	handler: (args: string, ctx: ExtensionCommandContext) => Promise<void>;
 }
 
-function createExtension(): { tool: ToolDefinition; commands: Map<string, FakeCommand> } {
+type EventHandler = (event: unknown, ctx: ExtensionCommandContext) => unknown;
+
+function createExtension(): {
+	tool: ToolDefinition;
+	commands: Map<string, FakeCommand>;
+	events: Map<string, EventHandler>;
+} {
 	let registered: ToolDefinition | undefined;
 	const commands = new Map<string, FakeCommand>();
+	const events = new Map<string, EventHandler>();
 	const api = {
-		on: vi.fn(),
+		on(event: string, handler: EventHandler) {
+			events.set(event, handler);
+		},
 		registerTool(tool: ToolDefinition) {
 			registered = tool;
 		},
@@ -83,7 +107,7 @@ function createExtension(): { tool: ToolDefinition; commands: Map<string, FakeCo
 	} as unknown as ExtensionAPI;
 	delegateExtension(api);
 	if (!registered) throw new Error("delegate extension did not register its tool");
-	return { tool: registered, commands };
+	return { tool: registered, commands, events };
 }
 
 /** A command context: enough of `ExtensionCommandContext` for the handlers, which read the session
@@ -131,6 +155,7 @@ describe("delegate example extension", () => {
 	let tempDir: string;
 	let tool: ToolDefinition;
 	let commands: Map<string, FakeCommand>;
+	let events: Map<string, EventHandler>;
 	const harnesses: Harness[] = [];
 
 	function createFakeChild(options: {
@@ -147,31 +172,30 @@ describe("delegate example extension", () => {
 		promptError?: Error;
 	}): {
 		child: FakeChild;
-		calls: {
-			abort: ReturnType<typeof vi.fn>;
-			subscribe: ReturnType<typeof vi.fn>;
-			prompts: string[];
-			steered: string[];
-			onPromptStart: ((text: string) => void) | undefined;
-		};
+		calls: FakeChildCalls;
 	} {
-		const calls = {
-			abort: vi.fn(),
-			subscribe: vi.fn(),
+		const calls: FakeChildCalls = {
+			abort: vi.fn<() => void>(),
+			subscribe: vi.fn<(listener: (event: unknown) => void) => void>(),
 			prompts: [] as string[],
 			steered: [] as string[],
 			onPromptStart: undefined as ((text: string) => void) | undefined,
+			listeners: [],
+			unsubscribed: [],
 		};
 		const child: FakeChild = {
 			subscribe(listener) {
 				calls.subscribe(listener);
+				calls.listeners.push(listener);
 				for (const delta of options.deltas ?? []) {
 					listener({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta } });
 				}
 				for (const event of options.events ?? []) {
 					listener(event);
 				}
-				return () => {};
+				const unsubscribe = vi.fn<() => void>();
+				calls.unsubscribed.push(unsubscribe);
+				return unsubscribe;
 			},
 			abort: calls.abort,
 			steer: async (text: string) => {
@@ -208,13 +232,7 @@ describe("delegate example extension", () => {
 		} = {},
 	): {
 		child: FakeChild;
-		calls: {
-			abort: ReturnType<typeof vi.fn>;
-			subscribe: ReturnType<typeof vi.fn>;
-			prompts: string[];
-			steered: string[];
-			onPromptStart: ((text: string) => void) | undefined;
-		};
+		calls: FakeChildCalls;
 		options: CreateOptions[];
 	} {
 		const { child, calls } = createFakeChild(options);
@@ -245,6 +263,7 @@ describe("delegate example extension", () => {
 		const extension = createExtension();
 		tool = extension.tool;
 		commands = extension.commands;
+		events = extension.events;
 	});
 
 	afterEach(() => {
@@ -655,6 +674,291 @@ describe("delegate example extension", () => {
 			);
 
 			expect(setWidget).not.toHaveBeenCalled();
+		});
+
+		it("draws the activity view again when a continued child works", async () => {
+			const setWidget = vi.fn();
+			const stub = stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
+
+			// The view went with the finished run, so the next turn of a continued child draws its own panel.
+			stub.calls.listeners[0]?.({ type: "turn_start" });
+			expect(setWidget.mock.calls.at(-1)?.[1]).toEqual([]);
+		});
+	});
+
+	describe("delegation tally", () => {
+		/** The last tally text drawn, or undefined where no tally was drawn. */
+		function lastTally(setStatus: ReturnType<typeof vi.fn>): string | undefined {
+			return setStatus.mock.calls.filter((call) => call[0] === "delegate-tally").at(-1)?.[1];
+		}
+
+		/** Usage as a provider reports it; cache writes are zero throughout these tests. */
+		function usage(input: number, output: number, cache = 0): Usage {
+			return {
+				input,
+				output,
+				cacheRead: cache,
+				cacheWrite: 0,
+				totalTokens: input + output,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			};
+		}
+
+		/** An assistant message carrying usage, which is what the tally adds up. */
+		function messageWithUsage(input: number, output: number, cache = 0): AgentMessage {
+			return { ...fauxAssistantMessage("answer"), usage: usage(input, output, cache) };
+		}
+
+		it("adds what the child spent and keeps it after the run", async () => {
+			const setStatus = vi.fn();
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			// The tally is never cleared, so it is what remains on the footer once the label is dropped.
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
+			expect(setStatus.mock.calls.some((call) => call[0] === "delegate" && call[1] === undefined)).toBe(true);
+		});
+
+		it("updates the tally while the child is still running", async () => {
+			const setStatus = vi.fn();
+			stubChild({
+				events: [
+					{ type: "message_end", message: messageWithUsage(1200, 340) },
+					{
+						type: "tool_execution_start",
+						toolCallId: "inner",
+						toolName: "delegate",
+						args: { task: "count the shell scripts" },
+					},
+					{ type: "message_end", message: messageWithUsage(800, 160) },
+					{
+						type: "tool_execution_end",
+						toolCallId: "inner",
+						toolName: "delegate",
+						result: { content: [{ type: "text", text: "done" }] },
+						isError: false,
+						durationMs: 300,
+					},
+				],
+			});
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			// The figure moves during the run, so the parent sees a nested delegation's spend before the
+			// whole delegation returns.
+			expect(setStatus.mock.calls.map((call) => call[1])).toContain("delegations 1 · ↑1.2k ↓340");
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑2.0k ↓500");
+		});
+
+		it("shows cached prompt tokens next to the uncached ones", async () => {
+			const setStatus = vi.fn();
+			// What a caching provider reports for a child whose prompt is mostly a cache hit: the system
+			// prompt, tool definitions and skills arrive as cacheRead, which `input` does not include.
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(169, 289, 12000) }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑169 ↓289 · 12k cache");
+		});
+
+		it("counts a child that emitted nothing as a delegation without tokens", async () => {
+			const setStatus = vi.fn();
+			stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑0 ↓0");
+		});
+
+		it("adds every depth to the same tally", async () => {
+			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			const manager: object = SessionManager.inMemory(tempDir);
+
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager, options));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// The grandchild runs from the child's manager, which the parent recorded the tally under: its
+			// tokens have to land in the same total instead of a tally nobody reads.
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(childManager, options));
+
+			expect(lastTally(setStatus)).toBe("delegations 2 · ↑2.4k ↓680");
+		});
+
+		it("starts a fresh tally for another session", async () => {
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+
+			await tool.execute(
+				"test",
+				{ task: "first" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), options),
+			);
+			await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), options),
+			);
+
+			// Keyed by session manager, so the second session's footer does not inherit the first's total.
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
+		});
+
+		it("counts what a continued child spends after its run", async () => {
+			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			// The child stays subscribed once the delegation has returned, so `/child` spend still counts.
+			const listener = stub.calls.listeners[0];
+			if (!listener) throw new Error("the child was never subscribed");
+			listener({ type: "message_end", message: messageWithUsage(800, 160) });
+
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑2.0k ↓500");
+		});
+
+		it("counts a compaction inside the child", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const id = manager.appendCompaction("summary", null, 1000, undefined, false, usage(1200, 340));
+			const entry = manager.getEntry(id);
+			if (!entry) throw new Error("no compaction entry");
+			const setStatus = vi.fn();
+			stubChild({ events: [{ type: "entry_appended", entry }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			// What the child paid to compress its own history is spend like any other, and pi's own footer
+			// counts it too.
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
+		});
+
+		it("counts usage the child recorded outside its transcript", async () => {
+			const recorded = SessionManager.inMemory(tempDir).appendUsage(
+				"cache_warm",
+				"faux",
+				"faux-model",
+				usage(500, 0),
+			);
+			const setStatus = vi.fn();
+			stubChild({ events: [{ type: "entry_appended", entry: recorded }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑500 ↓0");
+		});
+
+		it("counts a tool result that carried usage", async () => {
+			const toolResult: AgentMessage = {
+				role: "toolResult",
+				toolCallId: "call",
+				toolName: "read",
+				content: [fauxText("output")],
+				isError: false,
+				timestamp: 0,
+				usage: usage(1200, 340),
+			};
+			const setStatus = vi.fn();
+			stubChild({ events: [{ type: "message_end", message: toolResult }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
+		});
+
+		it("detaches the child a later delegation replaced and keeps the live one", async () => {
+			const stub = stubChild();
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			const manager: object = SessionManager.inMemory(tempDir);
+
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager, options));
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager, options));
+
+			// One subscription per delegation. The first is detached when the second replaces it, so a stale
+			// child cannot keep drawing the footer of a session the parent no longer steers.
+			expect(stub.calls.unsubscribed).toHaveLength(2);
+			expect(stub.calls.unsubscribed[0]).toHaveBeenCalled();
+			expect(stub.calls.unsubscribed[1]).not.toHaveBeenCalled();
+			expect(lastTally(setStatus)).toBe("delegations 2 · ↑0 ↓0");
+		});
+
+		it("detaches the child when the parent session ends", async () => {
+			const stub = stubChild();
+			const manager: object = SessionManager.inMemory(tempDir);
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+
+			const handler = events.get("session_shutdown");
+			if (!handler) throw new Error("no session_shutdown handler registered");
+			handler({ type: "session_shutdown" }, createCommandContext(manager, { notify: vi.fn() }));
+
+			// The child outlives its run, so without this the subscription would live past the session.
+			expect(stub.calls.unsubscribed[0]).toHaveBeenCalled();
 		});
 	});
 
