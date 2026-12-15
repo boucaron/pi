@@ -36,6 +36,10 @@ steps do not, and the child gets one focused instruction instead of the parent's
   so a long child cannot grow memory without limit. None of this
   enters the parent session — the widget is display state and is cleared when the child finishes.
   With `hasUI: false` (print mode) the widget is skipped entirely.
+- **Nested activity, relayed up**: a grandchild has no screen of its own either, so each level reports what
+  it sees to the level above through a registry keyed by session manager, and the parent draws it one level
+  deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
+  parent's context and out of the transcript; only the top level's widget shows it, cleared with the run.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. The parent draws every level, including
   nested ones: the child is headless and its own extension has no UI to draw with, so the parent watches

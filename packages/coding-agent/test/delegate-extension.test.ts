@@ -122,11 +122,14 @@ function createCommandContext(
 	} as unknown as ExtensionCommandContext;
 }
 
+/** The widget setter a UI context exposes, so tests can type the mock they pass in. */
+type WidgetSetter = (key: string, lines?: string[] | undefined) => void;
+
 function createContext(
 	sessionManager: object,
 	ui: {
 		hasUI: boolean;
-		setWidget: (key: string, lines?: string[] | undefined) => void;
+		setWidget: WidgetSetter;
 		/** Omitted where a test does not care about the footer label. */
 		setStatus?: (key: string, text?: string | undefined) => void;
 	} = {
@@ -242,6 +245,11 @@ describe("delegate example extension", () => {
 			return { session: child };
 		});
 		return { child, calls, options: created };
+	}
+
+	/** Widget snapshots, skipping the final clear (which passes undefined). */
+	function widgetLines(setWidget: Mock<WidgetSetter>): string[][] {
+		return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
 	}
 
 	/** A registered command by name, so a test can drive it directly. */
@@ -627,11 +635,6 @@ describe("delegate example extension", () => {
 			expect(labels[nested + 1]).toBe("delegate: count the TypeScript files (L1)");
 		});
 
-		/** Widget snapshots, skipping the final clear (which passes undefined). */
-		function widgetLines(setWidget: ReturnType<typeof vi.fn>): string[][] {
-			return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
-		}
-
 		it("shows the child's thinking as it happens", async () => {
 			const setWidget = vi.fn();
 			stubChild({
@@ -727,6 +730,179 @@ describe("delegate example extension", () => {
 			// The view went with the finished run, so the next turn of a continued child draws its own panel.
 			stub.calls.listeners[0]?.({ type: "turn_start" });
 			expect(setWidget.mock.calls.at(-1)?.[1]).toEqual([]);
+		});
+	});
+
+	describe("nested activity relay", () => {
+		/** What a grandchild does: thinking, then a tool call that finishes. */
+		const grandchildEvents = [
+			{ type: "message_update", assistantMessageEvent: { type: "thinking_delta", delta: "looking at src" } },
+			{ type: "tool_execution_start", toolCallId: "inner", toolName: "read", args: { path: "src/a.ts" } },
+			{
+				type: "tool_execution_end",
+				toolCallId: "inner",
+				toolName: "read",
+				result: { content: [{ type: "text", text: "file contents" }] },
+				isError: false,
+				durationMs: 120,
+			},
+		];
+
+		/** A parent run held open, so a nested delegation happens while its view is still drawn. */
+		function heldRun(task: string, setWidget: Mock<WidgetSetter>) {
+			let release!: () => void;
+			const blocking = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const stub = stubChild({ text: "answer", promptWait: blocking });
+			const manager: object = SessionManager.inMemory(tempDir);
+			const run = tool.execute(
+				"test",
+				{ task },
+				undefined,
+				undefined,
+				createContext(manager, { hasUI: true, setWidget }),
+			);
+			return { stub, release, run, manager };
+		}
+
+		it("draws a grandchild's activity one level deeper in the parent widget", async () => {
+			const parentSetWidget = vi.fn<WidgetSetter>();
+			const childSetWidget = vi.fn<WidgetSetter>();
+			const { stub, release, run } = heldRun("first", parentSetWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// The child is headless: it draws nothing and reports what the grandchild does instead.
+			stubChild({ text: "answer", events: grandchildEvents });
+			await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext(childManager, { hasUI: false, setWidget: childSetWidget }),
+			);
+
+			expect(childSetWidget).not.toHaveBeenCalled();
+			const shown = widgetLines(parentSetWidget).at(-1) ?? [];
+			expect(shown).toContainEqual("  ↳ ~ thinking looking at src");
+			expect(shown.some((line) => line.startsWith("  ↳ v read src/a.ts"))).toBe(true);
+
+			release();
+			await run;
+		});
+
+		it("leaves the child's own lines flat and indents only the nested level", async () => {
+			const parentSetWidget = vi.fn<WidgetSetter>();
+			const { stub, release, run } = heldRun("first", parentSetWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// The child thinks out loud as well: its own line stays flat, the grandchild's is marked.
+			stubChild({ text: "answer", events: [{ type: "turn_start" }, ...grandchildEvents] });
+			stub.calls.listeners[0]?.({
+				type: "message_update",
+				assistantMessageEvent: { type: "thinking_delta", delta: "child thought" },
+			});
+			await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext(childManager, { hasUI: false, setWidget: vi.fn() }),
+			);
+
+			const shown = widgetLines(parentSetWidget).at(-1) ?? [];
+			expect(shown).toContainEqual("~ thinking child thought");
+			expect(shown).toContainEqual("  ↳ ~ thinking looking at src");
+
+			release();
+			await run;
+		});
+
+		it("reports nothing when no parent is listening", async () => {
+			stubChild({ text: "answer", events: grandchildEvents });
+			const setWidget = vi.fn();
+
+			const result = await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext({}, { hasUI: true, setWidget }),
+			);
+
+			// A root session registers a sink for its own child, not for itself, so nothing is reported up and
+			// the call behaves like any other delegation.
+			expect(result.isError).toBeFalsy();
+			expect(widgetLines(setWidget).flat()).not.toContainEqual(expect.stringContaining("↳"));
+		});
+
+		it("stops reporting once the parent session has ended", async () => {
+			const parentSetWidget = vi.fn<WidgetSetter>();
+			const { stub, release, run, manager } = heldRun("first", parentSetWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			events.get("session_shutdown")?.({}, createCommandContext(manager, { notify: vi.fn() }));
+
+			stubChild({ text: "answer", events: grandchildEvents });
+			await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext(childManager, { hasUI: false, setWidget: vi.fn() }),
+			);
+
+			// The relay went with the session, so a grandchild two levels down no longer reaches the widget.
+			expect(widgetLines(parentSetWidget).flat()).not.toContainEqual(expect.stringContaining("↳"));
+
+			release();
+			await run;
+		});
+
+		it("drops the relay of the child a later delegation replaced", async () => {
+			const parentSetWidget = vi.fn<WidgetSetter>();
+			const first = heldRun("first", parentSetWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+			const firstManager = first.stub.options.at(-1)?.sessionManager;
+			if (!firstManager) throw new Error("no child session was created");
+
+			// The second delegation replaces the child: its relay is the one that stays reachable.
+			const second = heldRun("second", parentSetWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+			const secondManager = second.stub.options.at(-1)?.sessionManager;
+			if (!secondManager) throw new Error("no child session was created");
+			first.release();
+			await first.run;
+
+			stubChild({ text: "answer", events: grandchildEvents });
+			await tool.execute(
+				"test",
+				{ task: "stale" },
+				undefined,
+				undefined,
+				createContext(firstManager, { hasUI: false, setWidget: vi.fn() }),
+			);
+			expect(widgetLines(parentSetWidget).flat()).not.toContainEqual(expect.stringContaining("↳"));
+
+			stubChild({ text: "answer", events: grandchildEvents });
+			await tool.execute(
+				"test",
+				{ task: "live" },
+				undefined,
+				undefined,
+				createContext(secondManager, { hasUI: false, setWidget: vi.fn() }),
+			);
+			const shown = widgetLines(parentSetWidget).at(-1) ?? [];
+			expect(shown).toContainEqual("  ↳ ~ thinking looking at src");
+
+			second.release();
+			await second.run;
 		});
 	});
 
