@@ -181,6 +181,10 @@
           "path": "compaction.md"
         },
         {
+          "title": "The Context Tool",
+          "path": "psi-context.md"
+        },
+        {
           "title": "JSON Event Stream",
           "path": "json.md"
         },
