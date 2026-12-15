@@ -324,6 +324,41 @@ describe("delegate example extension", () => {
 			// session was created, otherwise the lookup here would miss and the depth would stay 0.
 			expect(result.details).toMatchObject({ depth: 2 });
 		});
+
+		it("runs at the deepest level allowed and refuses one past it", async () => {
+			// descend() installs its own stub, so its options array is the one the deepest call records into.
+			const { manager, options } = await descend(2);
+
+			const deepest = await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+			expect(deepest.details).toMatchObject({ depth: 3 });
+
+			const childManager = options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			const refused = await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(childManager),
+			);
+
+			expect(refused.isError).toBe(true);
+			// Three children were created (depths 1, 2, 3); the refused call created none.
+			expect(options).toHaveLength(3);
+		});
+
+		it("keeps the depth of a child continued with /child", async () => {
+			const stub = stubChild({ text: "answer" });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			await command("child").handler("check again", createCommandContext(childManager, { notify: vi.fn() }));
+			const result = await tool.execute("test", { task: "task" }, undefined, undefined, createContext(childManager));
+
+			// Continuing reuses the child's own session, so it delegates as the depth it already has.
+			expect(result.details).toMatchObject({ depth: 2 });
+		});
 	});
 
 	describe("child session wiring", () => {
@@ -819,6 +854,72 @@ describe("delegate example extension", () => {
 			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(childManager, options));
 
 			expect(lastTally(setStatus)).toBe("delegations 2 · ↑2.4k ↓680");
+		});
+
+		it("adds a nested child's compaction to the same total", async () => {
+			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext({}, options));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// The grandchild compresses its own history. That spend arrives as entry_appended rather than as
+			// a streamed message, and the tally has to take it from a session two levels down.
+			const childSessionManager = SessionManager.inMemory(tempDir);
+			const id = childSessionManager.appendCompaction("summary", null, 1000, undefined, false, usage(700, 0));
+			const entry = childSessionManager.getEntry(id);
+			if (!entry) throw new Error("no compaction entry");
+			stubChild({ events: [{ type: "entry_appended", entry }] });
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(childManager, options));
+
+			expect(lastTally(setStatus)).toBe("delegations 2 · ↑1.9k ↓340");
+		});
+
+		it("counts what a failed nested child spent", async () => {
+			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext({}, options));
+			const childManager = stub.options.at(-1)?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// The grandchild emits a turn and then its run fails. What it already spent is still spend, and
+			// the subscription the parent set up before the run outlives the failure.
+			stubChild({
+				events: [{ type: "message_end", message: messageWithUsage(500, 60) }],
+				promptError: new Error("provider failed"),
+			});
+			await expect(
+				tool.execute("test", { task: "second" }, undefined, undefined, createContext(childManager, options)),
+			).rejects.toThrow("provider failed");
+
+			expect(lastTally(setStatus)).toBe("delegations 2 · ↑1.7k ↓400");
+		});
+
+		it("does not count a refusal as a delegation", async () => {
+			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+			const setStatus = vi.fn();
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			let manager: object = SessionManager.inMemory(tempDir);
+			for (let i = 0; i < 3; i++) {
+				await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager, options));
+				const created = stub.options.at(-1)?.sessionManager;
+				if (!created) throw new Error("no child session was created");
+				manager = created;
+			}
+
+			const refused = await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(manager, options),
+			);
+
+			expect(refused.isError).toBe(true);
+			// The guard runs before the delegation is counted, so a refused call leaves the footer line alone.
+			expect(lastTally(setStatus)).toBe("delegations 3 · ↑3.6k ↓1.0k");
 		});
 
 		it("starts a fresh tally for another session", async () => {
