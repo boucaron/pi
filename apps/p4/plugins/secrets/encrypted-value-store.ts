@@ -1,10 +1,13 @@
 // Secrets' private ciphertext table: exact binding checks and atomic replacement, with no plaintext or keys.
 
 import {
+	and,
 	bool,
+	eq,
 	type FacetHost,
 	lit,
 	method,
+	ne,
 	nul,
 	obj,
 	opt,
@@ -53,13 +56,28 @@ const InsertResult = union([
 
 /** Local encrypted-value storage. Neither plaintext nor encryption keys are accepted by this contract. */
 export const EncryptedValueStore = secretsPlugin.local("encrypted-value-store", {
-	version: 1,
+	// 2: `adopt`, which keeps a readable migration source. 3: `dropSource`.
+	version: 3,
 	params: {},
 	members: {
 		rows: queries(EncryptedValue, { all: obj({}) }),
 		vaultSelection: method(obj({}), VaultSelection),
 		advance: method(VaultSelectionChange, VaultSelection),
 		registerKey: method(RegisteredVault),
+		/**
+		 * Makes `primary` the primary vault and drops every value of another vault: a restored Pi whose own key is not
+		 * on this machine adopting the new Pi's (a restore's carry-over). The values dropped could never be read here;
+		 * their things ask to sign in again, as for a missing value. `source`, the restored migration's source whose key
+		 * is here, stays the migration's source with its values, for `finish` to move to `primary`; a selection whose
+		 * source is no longer `source` keeps none.
+		 */
+		adopt: method(obj({ primary: RegisteredVault, source: union([RegisteredVault, nul()]) })),
+		/**
+		 * Ends the migration from source `source` and drops its values: a restored Pi whose backup was taken during a
+		 * migration, the source's key not on this machine (a restore's carry-over); nothing when `source` is not the
+		 * migration's source.
+		 */
+		dropSource: method(RegisteredVault),
 		insert: method(obj({ row: EncryptedValue }), InsertResult),
 		read: method(obj(ASSOCIATION), union([EncryptedValue, nul()])),
 		replace: method(obj({ row: EncryptedValue }), bool()),
@@ -108,6 +126,39 @@ export function serveEncryptedValueStore(host: FacetHost<P4Principal>): void {
 						) {
 							throw secretError("key-missing");
 						}
+						return null;
+					}, context),
+				adopt: ({ primary, source }, context) =>
+					self.tx(async (tx) => {
+						const { activeMigration } = checkedVaultSelection(selection.value);
+						const kept =
+							source !== null &&
+							activeMigration !== null &&
+							"source" in activeMigration &&
+							activeMigration.source.vault === source.vault &&
+							activeMigration.source.fingerprint === source.fingerprint &&
+							source.vault !== primary.vault &&
+							source.fingerprint !== primary.fingerprint
+								? source
+								: null;
+						const state = await tx.draft(selection);
+						state.primaryVault = primary;
+						state.activeMigration = kept === null ? null : { source: kept };
+						tx.deleteWhere(values, (row) =>
+							kept === null
+								? ne(row.vault, primary.vault)
+								: and(ne(row.vault, primary.vault), ne(row.vault, kept.vault)),
+						);
+						return null;
+					}, context),
+				dropSource: (source, context) =>
+					self.tx(async (tx) => {
+						const { activeMigration } = checkedVaultSelection(selection.value);
+						if (activeMigration === null || !("source" in activeMigration)) return null;
+						if (activeMigration.source.vault !== source.vault) return null;
+						const state = await tx.draft(selection);
+						state.activeMigration = null;
+						tx.deleteWhere(values, (row) => eq(row.vault, source.vault));
 						return null;
 					}, context),
 				insert: ({ row }, context) =>

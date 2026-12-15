@@ -1,11 +1,8 @@
-// The SSH host's connector on the server (`MachineHosts`, target §7): the keeper calls it for an SSH host's first reach
-// and after each drop. It prepares the host (`SshAccess`: trusted keys, its key in Pi's agent or its master
-// connection), connects over SSH and waits for the daemon's `hello`, so a host that can't be reached now (offline, a
-// sign-in refused, no daemon for its system) makes it unavailable (`machineStatus`); what went wrong is kept as the
-// host's last problem for its Settings (one from a connection prepared before the host changed is dropped), and
-// cleared by the next connection that works. The host is the whole remote
-// machine from `/`, its platform the system pi-env detected, its kept terminals through the same connection; nothing
-// of Pi's is on it to hide. The keeper closes what a connect opened.
+// The SSH host's connector on the server (`MachineHosts`, target §7): connects and waits for the daemon's `hello`.
+// It prepares the host as the server's connection (`SshAccess.prepareServed`), which a carry-over drops once stale.
+// A host that can't be reached now makes it unavailable; the problem is kept for its Settings until a connection
+// works, except one from a connection prepared before the host changed, which is dropped. The host is the whole remote
+// machine from `/`: nothing of Pi's is on it to hide. The keeper closes what a connect opened.
 
 import type { Context, FolderPath, Reference } from "@earendil-works/p4/v1";
 import { piEnvDaemons, placedFolder, RemoteExecutionEnv, sshConnection } from "@earendil-works/p4/v1/server";
@@ -39,7 +36,7 @@ async function connectHost(
 ): Promise<MachineConnection> {
 	// A preparation that fails records its problem itself; what follows reports at the revision it was prepared for, so
 	// a host changed since keeps the newer connection's word.
-	const target = await access.prepare({ machine }, context);
+	const target = await access.prepareServed({ machine }, context);
 	const { revision } = target;
 	let opened: ReturnType<typeof connectTo> | undefined;
 	let home: FolderPath;

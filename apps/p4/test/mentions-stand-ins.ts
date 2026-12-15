@@ -1,4 +1,4 @@
-// Composer mentions on page stand-ins (`mentions/test/web.test.tsx`), the world `mentions-world.ts` makes in a browser:
+// Composer mentions on page stand-ins (`mentions/test/web.stand-ins.test.tsx`), the world `mentions-world.ts` makes in a browser:
 // Anna in Team, Leo beside her, a session "Deploy fix" in Team with its agent, a card in Team; the mentions plugin's
 // and the providers' real page facets, the mention probes' (`test/plugins/mention-probe`, `-2`, `mention-kind`), under
 // their folders' names so the groups take the plugin order they take there. Seeded for the composer's sources: Team's
@@ -56,9 +56,8 @@ function person(person: PersonId, name: string): ShareRow {
 		by: { kind: "system", as: "maker" },
 		set: "editor",
 		rowHere: false,
-		inherited: null,
-		whenPrivate: null,
 		opens: true,
+		extrasHere: [],
 		owner: false,
 	};
 }
@@ -175,6 +174,11 @@ export function mentionsStandIns(
 /** Where the session's composer writes. */
 export const WHERE = { workspace: SESSION_PLACE, session: SESSION } as const;
 
-/** The composer's draft key of the session's main conversation, and the key it is stored under for Anna. */
+/** The composer's draft key of the session's main conversation. */
 export const DRAFT = `${SESSION}/1`;
-export const draftKey = (name: string) => `pi.transcript.composer:${ANNA}:${name}`;
+
+/** Anna's draft `name` stored as `draft`: the page's storage as the transcript's stored page slot `draft` keeps it. */
+export function storedDraft(name: string, draft: unknown): Readonly<Record<string, string>> {
+	const record = JSON.stringify({ version: 1, lastUse: 1, value: draft, evict: "last" });
+	return { [`pi.page-slot:${ANNA}:pi.transcript.draft:${ANNA}:${name}`]: record };
+}

@@ -1,8 +1,8 @@
-// What a failed sign-in, request or channel says to a person: a `PluginError` carrying the problem (in plain
-// words with what to do, and Radius's own words, a status or a fixed reason as details), which crosses a link as is and
-// which `problemOf` reads back; any other failure says what was tried failed, with its words in the details. What the
-// server's log gets of Radius's words about a machine: the bearer redacted; of what pi-ai's Radius flow threw (a sign-in,
-// a refresh, an account's request auth): its kind only (`nameOf`).
+// What a failed sign-in, request or channel says to a person: a `PluginError` carrying the problem in plain words with
+// what to do, Radius's own words as details; it crosses a link as is. The server's log gets Radius's words about a
+// machine with the bearer redacted, and of what pi-ai's Radius flow threw only its kind. A check of Radius's models
+// (`gateway-models.ts`) shows the gateway's answer with the bearer redacted, in the log and in a refused Refresh, unlike
+// the flow's errors.
 
 import { type MessageData, PluginError, type Problem } from "@earendil-works/p4/v1";
 import { ModelsError } from "@earendil-works/p4/v1/server";

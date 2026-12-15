@@ -26,7 +26,7 @@ of file where its system puts it (the layout every Pi tool shares:
 
 | What | macOS | Linux |
 | --- | --- | --- |
-| config: `pi.json`, `plugins/` (what you write) | `~/.config/pi/pis/<name>` | `$XDG_CONFIG_HOME/pi/pis/<name>` |
+| config: `pi.json`, `plugins/` (what you write) | `~/.config/pi/server/<name>` | `$XDG_CONFIG_HOME/pi/server/<name>` |
 | data: its stores, sign-ins and sockets (the data directory) | `~/Library/Application Support/Pi/Pis/<name>` | `$XDG_DATA_HOME/pi/pis/<name>` |
 | state: `logs/server.log` | `~/Library/Logs/Pi/Pis/<name>` | `$XDG_STATE_HOME/pi/pis/<name>` |
 | cache: Node's compile cache | `~/Library/Caches/Pi/Pis/<name>` | `$XDG_CACHE_HOME/pi/pis/<name>` |
@@ -34,9 +34,12 @@ of file where its system puts it (the layout every Pi tool shares:
 On Linux (and every other POSIX system but macOS) an `XDG_*` variable that is an absolute path moves its kind; unset,
 its default is `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache`. On macOS no variable is read (an app
 started from Finder does not see a shell's variables, and the command and the Mac app must find a Pi in one place).
-`--dir <path>` keeps all of a Pi in one directory (its log in `logs/`, its cache in `cache/`). An agent's tools on this
-device are told to leave the data and state directories alone; the config is not hidden, so an agent can work on your
-plugins (with `--dir` it is in the data directory, so hidden too).
+Every Pi also loads the plugins of `~/.config/pi/plugins` (the config family folder, which every Pi tool may read);
+of two plugins with one name, the Pi's own loads and the other is listed as a problem on the Plugins page (Chord's
+discovery reports every copy it leaves out). `--dir <path>` keeps all of a Pi in one directory (its log in `logs/`,
+its cache in `cache/`), its plugins in `plugins/` there alone. An agent's tools on this device are told to leave the
+data and state directories alone; the config is not hidden, so an agent can work on your plugins (with `--dir` it is in
+the data directory, so hidden too).
 
 Every directory of a Pi is made private at each start and refused when its parent is not the owner's or root's, or
 writable by every user without the sticky bit (only that parent is checked, no ancestor above it: ERNDL-1059). A config
@@ -84,7 +87,8 @@ retry or an apply; a stopped session stays stopped until a retry, an apply inclu
 ## Plugins
 
 A plugin imports p4 only through its API: the base's entry points `@earendil-works/p4/v1` (every host kind),
-`/v1/server`, `/v1/worker`, `/v1/web`, and the built-in plugins' contracts, `@earendil-works/p4/v1/<plugin>` and
+`/v1/server`, `/v1/worker`, `/v1/web` (with `/v1/web/kit` beside it for the base's component implementations), and the
+built-in plugins' contracts, `@earendil-works/p4/v1/<plugin>` and
 `/v1/<facet>/<plugin>` (`package.json`'s `exports` patterns onto `plugins/<plugin>/contract*.ts`), each bundled into
 its importer as a copy, so an edit of one is a reload; a web facet also the page's host packages, at p4's versions
 (`docs/plugins.md`); its
@@ -117,10 +121,16 @@ first apply; a release records none, its code changes by an upgrade).
   transcript and the composer, with its parts: buttons, completions and how files attach; the conversation's drop
   zone for files); `mentions` (mention types: `@` in the composer,
   mentions stored in an input and expanded for the agent at send, people and agents as the first type); `notes` (the
-  model kind); `tools` (the coding tools: read, write, edit, bash, and the file tools' cards); `files` (a machine's
+  model kind); `documents` (Markdown documents the agents and people write, every version kept, and a person's
+  comments on one sent to the session's agent); `tools` (the coding tools: read, write, edit, bash, and the file tools' cards); `files` (a machine's
   files from a session: `Files` on the server, the download, page and upload routes, the Files pane and the File pane,
   `FilePreview` and the viewers any plugin adds, `FileViewers`; the composer's attachments, uploaded to the
-  session's uploads folder);
+  session's uploads folder; on a new-session screen held until the first send, then uploaded into the session it
+  makes);
+  `html-widgets` (HTML widgets the agent writes, every version kept, each shown in a sandboxed frame of its own origin
+  through the widget route, the HTML itself the agents' only; the agents' `frames` (who has a widget open) and `run`
+  (code in an open frame); a widget's `pi.send` to the session's agent, drawn in the transcript; errors an open widget
+  hits reach the agents' next request, with who reported them);
   `terminals` (a session's terminals, kept by the machine's pi-env daemon so programs outlive the page, an apply and a
   restart: `Terminals` and the attach socket on the server, the agents' `terminal__*` tools, the Terminals pane below
   the chat, the running terminals in a machine's Settings);
@@ -138,7 +148,8 @@ first apply; a release records none, its code changes by an upgrade).
   them with their status, and the entries not loaded with why; for both, a server whose tools are still coming is
   listed as connecting, and a script's call to one waits for it); `radius`
   (the Pi's one sign-in to Radius by browser or device code, Settings → Radius, `RadiusAccess`; separate switches
-  for Radius's models, a model provider kind of the plugin's own, and its MCP server, both using that sign-in;
+  for Radius's models, a model provider kind of the plugin's own listing the gateway's models for the organization
+  (refreshed every four hours and by Refresh), and its MCP server, both using that sign-in;
   Radius model providers with their own sign-in sign in independently; the Radius machines, synced from the owner's
   machines at Radius; remote access, this Pi opened through Radius by its owner, once switched on; the forward
   carriers of This device, its forwards kept in the plugin's store and carried on that link, and of the Radius
@@ -148,7 +159,10 @@ first apply; a release records none, its code changes by an upgrade).
   server's machine, in its login shell's environment or pi's auth.json, taken over as sign-ins; a key from a variable
   keeps following it); `shell-env` (the login shell's environment on the server's machine, read and followed as its
   startup files change); `secrets` (encrypted values, startup recovery and the fixed file key
-  custodian); `backup` (backup targets, uploads, restore);
+  custodian, sealed values); `backup` (backup targets, uploads, restore, and what a restore carries over on top of
+  the restored Pi);
+  `search` (the derived transcript index in `server/search.sqlite` under the data directory, created or replaced only
+  at server startup and kept out of Radius backups);
   `layout` (the pane grid); `preferences` (versioned personal values and contributed editors); `chrome` (the page's
   frame, the app switcher and the app tiles, `/me`, personal appearance and language); `home` (the home app: a
   fresh Pi's home, the Pi Roam intro, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop

@@ -1,14 +1,11 @@
-// The sync of the owner's machines at Radius into Pi (`RadiusSync`, server code of this plugin only). While the Pi is
-// connected it lists the owner's machines at Radius (at each connect, about once a minute, and right after an
-// enrollment or a removal), keeping the last listing for the Radius thing's Settings; while the sync is on (it is
-// until an owner turns it off) it also makes a Radius machine in Pi for a machine new at Radius (by the owner, named as
-// Radius names it), deletes the thing of a machine gone from Radius, and renames the thing of a machine renamed at
-// Radius unless it was renamed in Pi since. What it knows of each machine is kept, by Radius server id: the
-// organization it was listed in (a connection to another one touches none of the first one's), its name at Radius as
-// last synced (what tells a rename in Pi), and where it is in Pi: made (its thing), going (its thing being deleted), or
-// deleted by hand (made again only when an owner adds it back). A machine's thing is made under its Radius server id as
-// the key, so one made again (back in the listing, added back) has the same id and sessions working on it keep their
-// location. Not connected, or with the sync off, nothing in Pi changes. Passes and adds run one after another.
+// The sync of the owner's machines at Radius into Pi (`RadiusSync`, server code of this plugin only).
+// Per machine, by Radius server id, it keeps the organization it was listed in (a connection to another one touches
+// none of the first one's), its name at Radius as last synced (what tells a rename in Pi), and whether its thing is
+// made, going or deleted by hand (made again only when an owner adds it back).
+//
+// A machine's thing is keyed by its Radius server id, so one made again has the same id and sessions working on it
+// keep their location. The sync is on until an owner turns it off; not connected, or with it off, nothing in Pi
+// changes. Passes and adds run one after another.
 
 import {
 	bool,
@@ -48,6 +45,7 @@ import {
 import { messages } from "./messages.ts";
 import { radiusPlugin } from "./plugin.ts";
 import { problemOf, radiusError } from "./problems.ts";
+import { Queue } from "./queue.ts";
 import { RadiusApi } from "./radius-api.ts";
 
 /**
@@ -64,8 +62,6 @@ const MachineRows = ordered(RadiusMachineRow, { key: ["server"], order: ["name",
  * it ran), and what the machine kind's hooks tell it: `made` (after a make's commit) and `gone` (after a delete).
  */
 export const RadiusSync = radiusPlugin.local("sync", {
-	// 2: no `made`. 3: `made` again, told by the kind's `made` (after the commit) instead of its `making`. 4: the
-	// machines a list's source (`rows`), the listing's state `listing`.
 	version: 4,
 	params: {},
 	members: {
@@ -212,7 +208,8 @@ class MachineSync {
 	#round = new AbortController();
 	/** Settled once the pass that starts next ran. */
 	#next = nextPass();
-	#line: Promise<unknown> = Promise.resolve();
+	// Passes and adds, one at a time.
+	readonly #line = new Queue();
 
 	constructor(parts: SyncParts) {
 		this.#parts = parts;
@@ -254,7 +251,7 @@ class MachineSync {
 
 	/** Makes machine `server`, listed now, in Pi unless a thing of it is there: one deleted by hand comes back. */
 	add(server: string, context: Ctx<P4Principal>): Promise<void> {
-		return this.#inLine(async () => {
+		return this.#line.run(async () => {
 			const now = this.#parts.access.value;
 			if (now === undefined) throw radiusError(messages.message("notSignedIn"), "");
 			const listed = await this.#parts.api.list(context);
@@ -300,7 +297,7 @@ class MachineSync {
 
 	/** One pass: the listing, then Pi following it while the sync is on. */
 	#pass(context: Ctx<P4Principal>): Promise<void> {
-		return this.#inLine(async () => {
+		return this.#line.run(async () => {
 			const now = this.#parts.access.value;
 			if (now === undefined) return this.#parts.listing.set(NOT_LISTED);
 			const machines = await this.#list(now, context);
@@ -401,13 +398,6 @@ class MachineSync {
 		const { machines } = this.#parts.synced.value;
 		// `server` may be Radius's or a caller's text: an inherited property is no entry.
 		return Object.hasOwn(machines, server) ? machines[server] : undefined;
-	}
-
-	/** Runs `fn` after every earlier pass and add settled. */
-	#inLine<T>(fn: () => Promise<T>): Promise<T> {
-		const run = this.#line.then(fn, fn);
-		this.#line = run.catch(() => undefined);
-		return run;
 	}
 }
 

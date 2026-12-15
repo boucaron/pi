@@ -10,7 +10,8 @@
 // `from` (of `?from=`, a workspace's id, none for here), `text-row` (`?text=` in a `TextRow` as it is,
 // `[data-probe-text="clamped"]`, and whole, `[data-probe-text="whole"]`), `person` and `group` (the person or group views of `p` or `g`
 // hosted, by the view order as a host's tab shows them; `useLinks().open` from inside shows that target there instead, as a
-// host's tabs do), `person-details` (of `p`)) on workspace `w` (thing `t`, `of=notes` or `of=providers` where it
+// host's tabs do), `person-details` (of `p`), `unused` (a reader of `w`'s info that uses nothing of it but its state:
+// `onPages` must report it, `test/page-tools.test.ts`)) on workspace `w` (thing `t`, `of=notes` or `of=providers` where it
 // narrows); a dialog's close and add are shown (`[data-closed]`, `[data-added]`); `window.titleReads` counts the host's
 // reads of the plugins' titles registry (one per subscriber: what a list of people reads it with). Test code: plain
 // elements around the components.
@@ -29,11 +30,9 @@ import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { ModelProviderV2 } from "@earendil-works/p4/v1/providers";
 import {
 	AddThing,
-	FromLabel,
 	HostedView,
 	ManageDialog,
 	navigate,
-	PageRoot,
 	PersonDetails,
 	RowList,
 	Settings,
@@ -42,9 +41,10 @@ import {
 	TextRow,
 	ThingPart,
 	useHost,
-	useRoute,
+	useWorkspace,
 	ViewHostProvider,
 } from "@earendil-works/p4/v1/web";
+import { FromLabel, PageRoot, useRoute } from "@earendil-works/p4/v1/web/kit";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 export default defineFacet((_host, self) => {
@@ -258,6 +258,8 @@ function Probe({
 			return <Share thing={t} workspace={w} />;
 		case "from":
 			return <FromLabel from={from} />;
+		case "unused":
+			return <UnusedRead workspace={w} />;
 		case "text-row":
 			return (
 				<RowList>
@@ -335,4 +337,9 @@ function EffectsRan({ name }: { readonly name: string }) {
 		element.dataset.dialogEffects = String(Number(element.dataset.dialogEffects ?? "0") + 1);
 	});
 	return <p data-dialog-effects-of={name} hidden ref={marker} />;
+}
+
+/** Reads workspace `workspace`'s info and uses nothing of it but its state: a member read and never used. */
+function UnusedRead({ workspace }: { readonly workspace: WorkspaceId }) {
+	return <p data-things-probe-unused={useWorkspace(workspace, ["info"]).kind} />;
 }

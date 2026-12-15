@@ -1,13 +1,10 @@
-// A model provider's Settings part (each built-in kind's, on its Settings face): its models, "Models 16 ›" opening the
-// list in a sheet (with a search field when the list is long), why they can't be listed while so (`info.catalog`), and,
-// with Manage, Sign in again: the sign-in form in a sheet, its finished attempt handed to `signInAgain`; and its status
-// line under the name (`modelProviderStatus`: "Signed in · subscription", "Signed in · From environment variable
-// OPENAI_API_KEY", with "· changes aren't picked up until Pi restarts" while the server can't follow that variable, or
-// that it needs signing in again). Readers without Manage, and every reader where the part is shown read-only, see the
-// same without Sign in again. "Models 16 ›" with its sheet is also any model provider kind's (`ModelsRow`,
-// `/v1/web/providers`).
+// A built-in model provider kind's Settings part: its models, their last refresh, its status, Refresh, Sign in again,
+// and its prompt cache settings (shown where its models have prompt cache tiers). Refresh, Sign in again and the
+// prompt cache settings' changes only with Manage, never where the part is shown read-only. "Models 16 ›" with its sheet
+// (`ModelsRow`) and "Models last refreshed" with Refresh (`ModelsRefreshedRow`) are also any model provider kind's
+// (`/v1/web/providers`).
 
-import { Search, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, Search, Stack, Text } from "@earendil-works/elanor-react";
 import type { FlowName } from "@earendil-works/p4/v1/auth";
 import {
 	ActionRow,
@@ -25,10 +22,11 @@ import {
 import { SignInForm } from "@earendil-works/p4/v1/web/auth";
 import { type ComponentType, useMemo, useState } from "react";
 import type { ModelInfo } from "./contract.ts";
-import type { ModelsRowProps } from "./contract.web.ts";
+import type { ModelsRefreshedRowProps, ModelsRowProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./model-provider-settings.module.css";
 import type { BuiltInModelProvider } from "./own.ts";
+import { PromptCacheSettingsView } from "./prompt-cache-settings.tsx";
 import { modelSearch } from "./search.ts";
 
 /** From how many models on the list offers a search field. */
@@ -40,8 +38,11 @@ const SIGN_IN_SHEET = "sign-in-again";
 /** The models' list's sheet. */
 const MODELS_SHEET = "models";
 
-/** The Settings part shows the provider's models and Sign in again (its provider's name: the sheet's). */
-export const SETTINGS_READ = ["info", "models"] as const;
+/**
+ * The Settings part shows the provider's models, when they were refreshed, Sign in again and Refresh (its provider's
+ * name: the sheet's), and its prompt cache settings.
+ */
+export const SETTINGS_READ = ["info", "models", "modelsRefreshedAt", "promptCache"] as const;
 
 /** The status line shows its sign-in status and where its sign-in comes from. */
 export const STATUS_READ = ["info", "source"] as const;
@@ -50,8 +51,8 @@ export const STATUS_READ = ["info", "source"] as const;
 export function modelProviderSettings(
 	flow: FlowName,
 ): ComponentType<ThingSettingsProps<BuiltInModelProvider, typeof SETTINGS_READ>> {
-	return function Settings({ held, readOnly }) {
-		return <ModelProviderSettings flow={flow} held={held} readOnly={readOnly} />;
+	return function Settings({ thing, held, readOnly }) {
+		return <ModelProviderSettings flow={flow} held={held} readOnly={readOnly} thing={thing} />;
 	};
 }
 
@@ -88,23 +89,38 @@ export function ModelProviderStatus({ held }: ThingSettingsProps<BuiltInModelPro
 /** The Settings part: see the file's head. */
 function ModelProviderSettings({
 	flow,
+	thing,
 	held,
 	readOnly,
 }: {
 	readonly flow: FlowName;
+	readonly thing: ThingSettingsProps<BuiltInModelProvider, typeof SETTINGS_READ>["thing"];
 	readonly held: ThingSettingsProps<BuiltInModelProvider, typeof SETTINGS_READ>["held"];
 	readonly readOnly: boolean;
 }) {
 	const { t } = useMessages(messages);
-	const { info, models } = held.data;
+	const { info, models, modelsRefreshedAt: refreshed } = held.data;
 	const text = useMessageText();
 	const sheet = useSheet();
 	const action = useAction(held);
-	const again = readOnly ? undefined : held.can.manage?.signInAgain;
+	const manage = readOnly ? undefined : held.can.manage;
+	const again = manage?.signInAgain;
+	// Its own action: a refresh out never makes Sign in again busy, nor the other way round.
+	const refreshing = useAction(manage);
+	// `none`: models without a live catalog: nothing refreshed, nothing to refresh.
+	const refresh = refreshed.kind === "none" ? undefined : manage?.refreshModels;
 	return (
 		<Stack data-providers-settings gap="xxSmall">
 			<RowList>
 				<ModelsRowView models={models.rows} providerName={info.providerName} />
+				<ModelsRefreshedRowView
+					refresh={
+						refresh === undefined
+							? undefined
+							: { run: () => void refreshing.run((ctx) => refresh({}, ctx)), pending: refreshing.pending }
+					}
+					refreshedAt={refreshed}
+				/>
 				{again === undefined ? null : (
 					<ActionRow
 						data={{ "data-providers-sign-in-again": "" }}
@@ -115,6 +131,7 @@ function ModelProviderSettings({
 				)}
 			</RowList>
 			{info.catalog.kind === "failed" ? <ErrorLine text={text(info.catalog.message)} /> : null}
+			<PromptCacheSettingsView promptCache={held.data.promptCache} provider={thing} set={manage?.setPromptCache} />
 			{again !== undefined && sheet.isOpen(SIGN_IN_SHEET) ? (
 				<SheetFrame onClose={sheet.close} title={t("signInAgain")}>
 					<SignInForm
@@ -129,7 +146,40 @@ function ModelProviderSettings({
 					<ErrorLine text={action.error} />
 				</SheetFrame>
 			) : null}
+			<ErrorLine text={refreshing.error} />
 		</Stack>
+	);
+}
+
+/** "Models last refreshed" with Refresh beside it: see `ModelsRefreshedRow`. */
+export function ModelsRefreshedRowView({ refreshedAt, refresh }: ModelsRefreshedRowProps) {
+	const { t } = useMessages(messages);
+	if (refreshedAt.kind === "none") return null;
+	return (
+		// The time and, for Manage, the Refresh beside it: one row.
+		<ValueRow
+			control={
+				<>
+					<span className={styles.refreshed}>
+						{refreshedAt.kind === "never" ? t("notRefreshedYet") : t("refreshedAt", refreshedAt.at)}
+					</span>
+					{refresh === undefined ? null : (
+						<Button
+							data-providers-refresh-models=""
+							disabled={refresh.pending}
+							hierarchy="secondary"
+							onClick={refresh.run}
+						>
+							{t("refreshModels")}
+						</Button>
+					)}
+				</>
+			}
+			data={{
+				"data-providers-models-refreshed": refreshedAt.kind === "never" ? "never" : String(refreshedAt.at),
+			}}
+			label={t("modelsRefreshedLabel")}
+		/>
 	);
 }
 

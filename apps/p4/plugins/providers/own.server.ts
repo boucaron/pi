@@ -6,6 +6,8 @@ import {
 	type Brand,
 	bool,
 	KindName,
+	lit,
+	MessageSchema,
 	map,
 	method,
 	nul,
@@ -26,6 +28,10 @@ import {
 	LoginSource,
 	ModelCatalog,
 	ModelId,
+	ModelInfo,
+	ModelsRefreshedAt,
+	PromptCache,
+	PromptCacheChange,
 	ProviderId,
 	ProviderRows,
 	ProviderTypeId,
@@ -41,8 +47,8 @@ export const STORED: LoginSource = { kind: "stored" };
 
 /**
  * A model provider as its many holders read it: its thing, its pi-ai provider, how it signed in, whether its last
- * refresh worked, the ids of its account's models (`null`: all of its provider's), and where its credential comes from.
- * Never the credential.
+ * refresh worked, the ids of its account's models (`null`: all of its provider's), where its credential comes from,
+ * and its prompt cache settings. Never the credential.
  */
 export const ModelProviderRow = obj({
 	provider: ProviderId,
@@ -51,6 +57,7 @@ export const ModelProviderRow = obj({
 	status: oneOf("signedIn", "signInAgain"),
 	models: union([arr(ModelId), nul()]),
 	source: LoginSource,
+	promptCache: PromptCache,
 });
 
 /** A model provider as its many holders read it (see `ModelProviderRow`). */
@@ -74,15 +81,40 @@ const ProviderSignInInput = obj({
 export type ProviderSignIn = Static<typeof ProviderSignInInput>;
 
 /**
+ * A model provider's login as a restore carries it (`ModelProviderStore.logins`): its thing, its pi-ai provider, the
+ * variable its key follows (`""`: none) and its credential, plaintext (pi-ai's, JSON).
+ */
+export const CarriedLogin = obj({
+	provider: ProviderId,
+	providerType: ProviderTypeId,
+	variable: str(),
+	credential: unknown(),
+});
+
+/** A model provider's login as a restore carries it (see `CarriedLogin`). */
+export type CarriedLogin = Static<typeof CarriedLogin>;
+
+/**
+ * Where a carried login goes on a restored Pi (`ModelProviderStore.placeOf`): a model provider of its provider type that
+ * holds it already (`holds`), one of that type whose credential can't be used (`signInAgain`: the carried login goes
+ * there), or none (`none`: a new model provider gets it).
+ */
+export const LoginPlace = union([
+	obj({ kind: lit("holds"), provider: ProviderId }),
+	obj({ kind: lit("signInAgain"), provider: ProviderId }),
+	obj({ kind: lit("none") }),
+]);
+
+/** Where a carried login goes on a restored Pi (see `LoginPlace`). */
+export type LoginPlace = Static<typeof LoginPlace>;
+
+/**
  * Every built-in model provider, keyed by thing id: its Secrets token, model ids, and its request auth, refreshed here
  * and only here. Server code of this plugin only: it checks no caller (the things layer admits them).
  */
 export const ModelProviderStore = providersPlugin.local("model-providers", {
-	// 5: a row's `source`, the variables not followed; 6: `create` and `replace` take a finished sign-in's attempt;
-	// 7: `keyChanged` says what failed, `rows.following` the rows following a variable.
-	// 8: Global Radius's own credential and the Radius plugin's provider over it.
-	// 9: model providers' own logins only again.
-	version: 9,
+	// `logins` and `placeOf`: a restore's carry-over, over the model providers given.
+	version: 11,
 	params: {},
 	members: {
 		/** The variables whose changes are not picked up now (`setNotFollowed`), in memory only. */
@@ -96,6 +128,8 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		create: method(ProviderSignInInput),
 		/** Selects a finished sign-in of the same provider type, replacing the old secret and its source. */
 		replace: method(ProviderSignInInput),
+		/** Changes model provider `provider`'s prompt cache settings (the fields given); answers them as committed. */
+		setPromptCache: method(obj({ provider: ProviderId, change: PromptCacheChange }), PromptCache),
 		/** Removes a model provider's row. Safe to repeat. */
 		remove: method(obj({ provider: ProviderId })),
 		/** One request's auth for model provider `provider`, refreshed here when it expired (one refresh at a time). */
@@ -115,19 +149,75 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 		setNotFollowed: method(obj({ variables: arr(str()) })),
 		/** This Pi's device id, made at its first use (an OAuth sign-in that sends one). */
 		device: method(obj({}), DeviceId),
+		/**
+		 * The login of every model provider among `among` whose credential can be read, plaintext: what a restore carries
+		 * over (the carry-over seals it). Server code of this plugin only, never answered to anyone else.
+		 */
+		logins: method(obj({ among: arr(ProviderId) }), arr(CarriedLogin)),
+		/**
+		 * Where a carried login of `providerType` (following `variable`, `""`: none) goes among model providers `among` on
+		 * this Pi, a restored one (see `LoginPlace`): one already holding it from the same source first, then one holding
+		 * it from another (it takes the carried source), then one whose credential can't be used, following the same
+		 * variable before the others. `match` `variable` takes only one holding it from the same source or one that can't
+		 * be used following its variable; `own` also one holding it from another source; `any` also one that can't be used
+		 * following another variable. A working model provider with another credential is never chosen: a new one is made.
+		 */
+		placeOf: method(
+			obj({
+				providerType: ProviderTypeId,
+				variable: str(),
+				credential: unknown(),
+				among: arr(ProviderId),
+				match: oneOf("variable", "own", "any"),
+			}),
+			LoginPlace,
+		),
+	},
+});
+
+/**
+ * A provider's catalog's models: none (no plugin contributes the provider), listed (each model, pi-ai's `Model`, with
+ * its summary), or failed (`ModelCatalog`'s failed: its provider's module won't load).
+ */
+export const ProviderCatalogModels = union([
+	obj({ kind: lit("none") }),
+	obj({ kind: lit("listed"), models: arr(obj({ model: unknown(), info: ModelInfo })) }),
+	obj({ kind: lit("failed"), message: MessageSchema, details: str() }),
+]);
+
+/** A provider's catalog's models (see `ProviderCatalogModels`). */
+export type ProviderCatalogModels = Static<typeof ProviderCatalogModels>;
+
+/**
+ * The chat models of pi-ai's provider `providerType`, the same for every account of it (`models`): none while no
+ * plugin contributes the provider; listed: its models (pi-ai's shipped ones with pi.dev's newer catalog of it over
+ * them, as given: read only), each with its summary; or failed while its provider's module won't load (told as data,
+ * `ModelCatalog`'s failed: `message` in the reader's words, `details` the error's own text). Live once its provider's
+ * load settled and its saved catalog was read; changes when a refresh brings another catalog. When pi.dev's catalog
+ * was last refreshed (`refreshedAt`, `ModelsRefreshedAt`: `none` for a provider pi.dev keeps none of, or while the
+ * server fetches no catalog), apart, so a refresh that brings nothing new changes no models; and `refresh`, a check
+ * now whatever the last one's time (refused where there is no catalog, and when the check fails). Server code of this
+ * plugin only (`provider-catalog.ts`).
+ */
+export const ProviderCatalog = providersPlugin.local("provider-catalog", {
+	version: 1,
+	params: { providerType: ProviderTypeId },
+	members: {
+		models: ProviderCatalogModels,
+		refreshedAt: ModelsRefreshedAt,
+		refresh: method(obj({})),
 	},
 });
 
 /**
  * Model provider `provider`'s account at pi-ai's provider `providerType` (its kind's), the same for every holder: its
- * account's models as summaries (`rows`, the rows its `models` list reads; none while it has no row of that provider,
- * its provider is gone or can't be loaded), whether they can be listed (`catalog`: failed while its provider's module
- * won't load), and one of them as pi-ai's definition (plain JSON; `null`: it has no such model). Live once its
- * provider's load settled.
+ * account's models as summaries (`rows`, the rows its `models` list reads, cut from its provider's catalog,
+ * `ProviderCatalog`; none while it has no row of that provider, its provider is gone or can't be loaded), whether they
+ * can be listed (`catalog`: failed while its provider's module won't load), and one of them as pi-ai's definition
+ * (plain JSON; `null`: it has no such model). Live once its provider's catalog is.
  */
 export const ModelProviderAccount = providersPlugin.local("model-provider-account", {
-	// 2: the models an ordered member and a definition by id (they were two parallel arrays, rebuilt at each change),
-	// and a provider that can't be loaded told as data (`catalog`).
+	// The models an ordered member and a definition by id, and a provider that can't be loaded told as data (`catalog`).
 	version: 2,
 	params: { provider: ProviderId, providerType: ProviderTypeId },
 	members: {
@@ -159,7 +249,7 @@ export const ListedOrder = ordered(ListedProvider, { key: ["provider"], order: [
  * over one view of their answers, for every holder of `SessionModels` with the same params.
  */
 export const SessionModelSet = providersPlugin.local("session-model-set", {
-	// 2: keyed by a workspace and which agents there, the set one member. 3: the listed providers as an ordered member.
+	// Keyed by a workspace and which agents there; the set one member, the listed providers an ordered member.
 	version: 3,
 	params: { workspace: WorkspaceId, agents: oneOf("own", "new") },
 	members: { set: ProviderSet, listed: ListedOrder },
