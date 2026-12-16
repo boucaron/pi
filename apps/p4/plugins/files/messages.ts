@@ -9,6 +9,8 @@ export const messages = filesPlugin.messages({
 		title: "Files",
 		/** The File pane's name: one file shown by its viewers. */
 		fileTitle: "File",
+		/** Browse files, the command (`files-commands.tsx`). */
+		browseFiles: "Browse files",
 		/** The File pane without a file (an address naming none). */
 		noFile: "No file is open.",
 		/** The File pane at a folder (a folder's mention), and how it opens it in the Files pane. */
@@ -50,6 +52,11 @@ export const messages = filesPlugin.messages({
 		tooLarge: "This file can't be shown here.",
 		/** A picture whose bytes didn't come. */
 		imageFailed: "This picture can't be shown.",
+		/** A picture's press, opening it full screen; the full screen's buttons. */
+		pictureShow: (name: string) => `View ${name}`,
+		pictureActions: "Actions",
+		pictureOpen: "Open in tab",
+		pictureClose: "Close",
 		/** A file whose bytes didn't come. */
 		loadFailed: "This file can't be loaded.",
 		/** A sound or video its element can't play. */

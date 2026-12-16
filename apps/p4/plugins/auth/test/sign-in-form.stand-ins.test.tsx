@@ -5,7 +5,8 @@
 // claimed; the whole address, its query, `code#state` or a bare code goes to the flow as that address. On a loopback
 // page the return finishes it: one step, "Waiting for you to sign in…", the paste under "Doesn't work?". A flow waiting
 // on the page's own origin (Pi's callback) is the same. The attempt's texts as the server said them: Auth's messages
-// with the provider's name, a flow's own words as they are. Cancel goes while a paste is still out. Over the redirect
+// with the provider's name, a flow's own words as they are. Cancel goes while a paste is still out. A sign-in for a
+// thing resumes only in the form of its target, not in one for another target in the same thing. Over the redirect
 // probe's login flow: nothing starts before the press, a press starts by the default way and shows no choice of way
 // (the server answered it), and a choice without a default is asked, the pick answering it and the attempt done. The
 // real flows behind it, the methods offered and the browser's return: `sign-in-form.test.ts`,
@@ -13,7 +14,8 @@
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { allow, constant, BACKGROUND_CONTEXT as context, type MessageData } from "@earendil-works/p4/v1";
+import { ids } from "@earendil-works/p4/v1/testing";
 import {
 	type PageStandIns,
 	pageStandIns,
@@ -45,6 +47,7 @@ function waitingOn(back: string): Attempt {
 		flow: FLOW,
 		method: "oauth",
 		thing: null,
+		target: "",
 		chose: null,
 		prompt: {
 			prompt: PASTE,
@@ -69,7 +72,7 @@ afterEach(() => page?.close(context));
 /** The flows a person's sign-ins offer, each with its methods. */
 type Flows = {
 	flow: FlowName;
-	methods: { method: string; label: (typeof FLOWS)[number]["methods"][number]["label"]; browser?: true }[];
+	methods: { method: string; label: MessageData; browser?: true }[];
 }[];
 
 /**
@@ -199,7 +202,7 @@ describe("a sign-in whose return this browser reaches", () => {
 });
 
 describe(`"Doesn't work?"'s paste`, () => {
-	it("stays open with the paste and says why while the flow refuses it, and closes once it is taken", async () => {
+	it("stays unfolded with the paste and says why while the flow refuses it, and folds once it is taken", async () => {
 		let refuse = true;
 		const on = await pressed("http://localhost:8788/", waitingOn(RETURN), async () => {
 			if (refuse) throw new Error("That address is from another sign-in.");
@@ -208,18 +211,15 @@ describe(`"Doesn't work?"'s paste`, () => {
 		await on.user.click(await on.screen.findByRole("button", { name: "Doesn't work?" }));
 		await on.screen.findByText("Paste the address you ended up on");
 		await paste(on, "abc#xyz");
-		const sheet = () => document.querySelector("[data-providers-doesnt-work-sheet]");
+		const ways = () => document.querySelector("[data-providers-doesnt-work-ways]");
 		await waitFor(() =>
-			assert.equal(
-				sheet()?.querySelector("[data-error-line]")?.textContent,
-				"That address is from another sign-in.",
-			),
+			assert.equal(ways()?.querySelector("[data-error-line]")?.textContent, "That address is from another sign-in."),
 		);
-		const field = sheet()?.querySelector<HTMLInputElement>(`[data-providers-prompt="manual_code"]`);
+		const field = ways()?.querySelector<HTMLInputElement>(`[data-providers-prompt="manual_code"]`);
 		assert.equal(field?.value, "abc#xyz", "the paste is kept to correct");
 		refuse = false;
-		await on.user.click(sheet()!.querySelector<HTMLButtonElement>("[data-providers-submit]")!);
-		await waitFor(() => assert.ok(sheet() === null, "closed once taken"));
+		await on.user.click(ways()!.querySelector<HTMLButtonElement>("[data-providers-submit]")!);
+		await waitFor(() => assert.ok(ways() === null, "folded once taken"));
 		assert.equal(answers(on).length, 2);
 		assert.deepEqual(on.errors, []);
 	});
@@ -370,6 +370,103 @@ describe("the form's own calls and hold", () => {
 	});
 });
 
+describe("the press as a row", () => {
+	/** The form as a row among rows, its flow offering `methods`, its attempt started by the method pressed. */
+	async function rowForm(methods: Flows[number]["methods"]): Promise<PageStandIns> {
+		const attempt = standInValue<Attempt | null>(null);
+		const started = (method: string): Attempt => ({ ...waitingOn(RETURN), method });
+		const opened = await pageStandIns(
+			{
+				// Auth's own facet, so the methods' labels (its messages here) render.
+				builtIns: ["things", "auth"],
+				serve: [signIns([{ flow: FLOW, methods }], attempt, started, async () => null)],
+			},
+			context,
+		);
+		page = opened;
+		window.open = () => null;
+		opened.render(
+			<SignInFormView flow={FLOW} label="Sign in again" name="Anthropic" onDone={() => {}} press="row" />,
+		);
+		return opened;
+	}
+
+	/** The starts the page sent. */
+	const starts = (on: PageStandIns) => on.log.calls.flatMap(({ method, args }) => (method === "start" ? [args] : []));
+
+	it("starts the one method at its press, its steps in place of the row", async () => {
+		const on = await rowForm(FLOWS[0]!.methods);
+		await on.user.click(await on.screen.findByRole("button", { name: "Sign in again" }));
+		await on.screen.findByText("Open Anthropic to sign in");
+		assert.deepEqual(starts(on), [{ flow: FLOW, method: "oauth", way: { kind: "default" } }]);
+		assert.ok(document.querySelector("[data-providers-start]") === null, "the row gave way to the steps");
+		assert.deepEqual(on.errors, []);
+	});
+
+	it("shows several methods at its press, nothing started, and starts the one pressed", async () => {
+		const on = await rowForm([
+			{ method: "oauth", label: messages.message("withBrowser"), browser: true },
+			{ method: "code", label: messages.message("pasteCode") },
+		]);
+		assert.ok(document.querySelector("[data-providers-method-item]") === null, "no choice rows before the press");
+		await on.user.click(await on.screen.findByRole("button", { name: "Sign in again" }));
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-providers-method-start]").length, 2));
+		assert.deepEqual(starts(on), [], "nothing started by showing them");
+		await on.user.click(document.querySelector<HTMLButtonElement>('[data-providers-method-start="code"]')!);
+		await waitFor(() => assert.deepEqual(starts(on), [{ flow: FLOW, method: "code", way: { kind: "default" } }]));
+		assert.deepEqual(on.errors, []);
+	});
+});
+
+describe("a sign-in for a thing", () => {
+	it("resumes only in the form of its target: another target in the same thing shows its own Sign in", async () => {
+		const thing = ids.thing("files");
+		const running: Attempt = { ...waitingOn(RETURN), thing, target: "server-a" };
+		const opened = await pageStandIns(
+			{
+				builtIns: ["things"],
+				serve: [
+					{
+						serve: (host) =>
+							host.serve(
+								CredentialSignIn,
+								(_params, _principal, _admitted, self) => ({
+									flows: constant(FLOWS),
+									attempt: standInValue<Attempt | null>(running).watch(self),
+									start: async () => ATTEMPT,
+									answer: async () => null,
+									cancel: async () => null,
+								}),
+								{ admit: () => constant(allow({})) },
+							),
+					},
+				],
+			},
+			context,
+		);
+		page = opened;
+		const start = async () => ATTEMPT;
+		opened.render(
+			<>
+				<div data-form="a">
+					<SignInFormView flow={FLOW} forThing={{ thing, target: "server-a", start }} name="A" onDone={() => {}} />
+				</div>
+				<div data-form="b">
+					<SignInFormView flow={FLOW} forThing={{ thing, target: "server-b", start }} name="B" onDone={() => {}} />
+				</div>
+			</>,
+		);
+		await opened.screen.findByText("Open A to sign in");
+		assert.ok(opened.screen.queryByText("Open B to sign in") === null, "B's form shows no attempt of A's");
+		assert.equal(
+			document.querySelector('[data-form="b"] button')?.textContent,
+			"Sign in",
+			"B's form offers its own sign-in",
+		);
+		assert.deepEqual(opened.errors, []);
+	});
+});
+
 // Page audit round 2 (auth-small-1 M3): the page classified pi-ai's English itself; the server says each text now.
 describe("a sign-in's texts as the server said them", () => {
 	it("says Auth's messages with the provider's name, a flow's own words as they are, pi-ai's kept text under a failure", async () => {
@@ -379,6 +476,7 @@ describe("a sign-in's texts as the server said them", () => {
 			flow: FLOW,
 			method: "oauth",
 			thing: null,
+			target: "",
 			chose: null,
 			failure: {
 				said: { kind: "known", key: "notCompleted" },
@@ -429,6 +527,7 @@ describe("a flow's choice of way", () => {
 					flow: LOGIN,
 					method,
 					thing: null,
+					target: "",
 					chose: {
 						option: "browser",
 						default: "browser",
@@ -443,6 +542,7 @@ describe("a flow's choice of way", () => {
 					flow: LOGIN,
 					method,
 					thing: null,
+					target: "",
 					chose: null,
 					prompt: {
 						prompt: CHOICE,
@@ -465,6 +565,7 @@ describe("a flow's choice of way", () => {
 				flow: LOGIN,
 				method,
 				thing: null,
+				target: "",
 				chose: { option: value, others: [] },
 				notices: [],
 			});

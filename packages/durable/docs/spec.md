@@ -760,8 +760,11 @@ interface Conversation {
   ): Promise<Conversation>;
   compact(instructions: string | undefined, context: Context): Promise<TaskId<CompactionResult>>;
   reset(handoff: string | undefined, context: Context): Promise<void>;
-  /** `{ background: true }` also aborts background work under the conversation (section 5.4). */
-  abort(context: Context, options?: { readonly background?: boolean }): Promise<void>;
+  /**
+   * `{ background: true }` also aborts background work under the conversation (section 5.4). Resolves with the
+   * queued inputs it withdrew.
+   */
+  abort(context: Context, options?: { readonly background?: boolean }): Promise<ConversationAbortResult>;
   waitForIdle(context: Context): Promise<void>;
   /** The structural view (section 9.3) as a watch; `window` bounds its entries. */
   watch(context: Context, window?: ConversationWindow): Promise<ConversationWatch>;
@@ -2542,7 +2545,12 @@ background boundaries: it marks every live task that traversal ignoring the
 background flag reaches when the operation is admitted and withdraws the queued
 inputs of every conversation it reaches. It then waits until every task it
 marked is terminal and the conversation is ordinarily idle; background work
-created afterwards is neither marked nor awaited. `Conversation.waitForIdle()` waits until
+created afterwards is neither marked nor awaited. It resolves with the inputs it
+withdrew (`ConversationAbortResult`'s `withdrawn`; inputs kept with `onAbort: "keep"` are not among them),
+each its `pi.inbox` item (mode, content, entry) with its conversation, in ID
+order per conversation: the withdrawal and the marks are one
+commit, so a host that hands withdrawn inputs back to their senders misses none
+that arrived while it prepared the abort. `Conversation.waitForIdle()` waits until
 that traversal contains no live non-background task. Harness idle performs the
 same traversal from every ownerless conversation root rather than globally
 counting tasks, so ordinary work below a background owner does not block it.
@@ -3107,6 +3115,12 @@ type InboxItem =
   | { readonly id: SubmissionId; readonly mode: "write"; readonly entry: JsonObject };
 
 type InboxState = { items: InboxItem[] };
+
+/** A queued input `Conversation.abort()` withdrew, with its conversation. */
+type WithdrawnInput = Exclude<InboxItem, { mode: "write" }> & { readonly conversationId: ConversationId };
+
+/** What `Conversation.abort()` resolves with: the queued inputs it withdrew in its commit. */
+type ConversationAbortResult = { readonly withdrawn: readonly WithdrawnInput[] };
 ```
 
 | field | value |
@@ -3628,6 +3642,8 @@ interface HookApi extends DocumentReader {
   readonly conversationId: ConversationId;
   /** The current `HarnessOptions.models`, read at each access. */
   readonly models: Models;
+  /** As `TaskRuntime.agent()` (section 5.1): the conversation's agent as the asking task's phase resolved it. */
+  agent(context: Context): Promise<Agent>;
   memo<T extends JsonValue>(name: string, context: Context): Promise<T | undefined>;
   memo<T extends JsonValue>(name: string, candidate: T, context: Context): Promise<T>;
   /** As `TaskRuntime.readSignal()` (section 5.7), in the asking task. */
@@ -4002,7 +4018,7 @@ interface ConversationHandle {
    * appended entries carry the task's `byTaskId`. Rejects once the invocation is aborted or ended.
    */
   admit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
-  abort(context: Context): Promise<void>;
+  abort(context: Context): Promise<ConversationAbortResult>;
   waitForIdle(context: Context): Promise<void>;
 }
 
@@ -5157,6 +5173,15 @@ directory of the environment that the run creates once and records in its run
 document (`outputDir`) before writing to it, under fixed names (`output.txt`,
 `image-<n>.<ext>`): a rerun after a crash overwrites them instead of adding new
 ones.
+
+The extension's `afterTool` hook says where a tool only scripts reach is: a
+model-issued call (no `parent`) that fails `tool_unavailable` while the agent
+offers `codemode` and not the called tool, which is among its `callable` tools,
+gets the diagnostic "Tool X is not available as a direct tool call: call it from a
+codemode script, as `await tools.X(args)`". Models make such calls, since the
+`codemode` section names those tools. Nested calls, internal tools
+(`pi.codemode.*`), and a tool the next request offers (installed during the run)
+keep their message.
 
 With `models` (default on), scripts get the model catalog
 (`models.getModelsOfType`, `getAvailableOfType`, `getModelOfType`; journaled

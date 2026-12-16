@@ -27,9 +27,7 @@ import {
 	type P4Principal,
 	PluginError,
 	reportError,
-	sleep,
 	type Writable,
-	withCancel,
 } from "@earendil-works/p4/v1";
 import {
 	getBuiltinModelDataGeneratedAt,
@@ -38,6 +36,7 @@ import {
 	ServerRuntime,
 } from "@earendil-works/p4/v1/server";
 import { CatalogCache } from "./catalog-cache.ts";
+import { CheckSchedule } from "./check-schedule.ts";
 import { type ModelProviderType, ModelProviderTypes } from "./contract.server.ts";
 import type { ModelInfo, ModelsRefreshedAt, ProviderTypeId } from "./contract.ts";
 import { BUILT_IN_PROVIDERS } from "./kinds.ts";
@@ -76,7 +75,7 @@ export function serveProviderCatalog(host: FacetHost<P4Principal>): void {
 			return { value: now.kind, detach: () => {} };
 		});
 		// pi.dev's chat models of the provider as checked last (none until a catalog newer than the shipped models is).
-		const remote = self.writable<readonly Model<Api>[]>(NO_MODELS);
+		const remote = self.writable<RemoteModels>(NO_REMOTE);
 		const { modelCatalogOrigin: origin, cacheDir } = runtime.value;
 		const refreshedAt = self.writable<ModelsRefreshedAt>(NO_CATALOG);
 		const piDev = hasPiDevCatalog(providerType)
@@ -95,19 +94,16 @@ export function serveProviderCatalog(host: FacetHost<P4Principal>): void {
 				if (now.kind === "failed") return now.models;
 				// pi-ai's models are kept as given (read only): an account makes a plain definition only of a model its cut
 				// has (`model-provider-account.ts`). They are JSON data; TypeScript can't tell.
-				const listed = now.shipped.merged(models) as unknown as { model: JsonValue; info: ModelInfo }[];
+				const listed = now.shipped.merged(models.models) as unknown as { model: JsonValue; info: ModelInfo }[];
 				return { kind: "listed" as const, models: listed };
 			}),
+			catalogAt: self.derive([remote], ([models]) => models.catalogAt),
 			// A member is a derive (a writable is the object's own).
 			refreshedAt: self.derive([refreshedAt], ([at]) => at),
 			refresh: async (_args, ctx) => {
 				if (piDev === undefined) throw noCatalog(providerType);
 				const outcome = await piDev.check(ctx.abortSignal ?? NEVER);
-				if (outcome.kind === "failed") {
-					throw new PluginError(REFRESH_FAILED, `providers: ${providerType}'s models: ${outcome.reason}`, {
-						message: messages.message("refreshFailed"),
-					});
-				}
+				if (outcome.kind === "failed") throw refreshFailed(providerType, outcome.reason);
 				return null;
 			},
 		};
@@ -148,9 +144,15 @@ type CatalogSource = {
 	readonly folder: string;
 };
 
+/**
+ * pi.dev's chat models in use, and which catalog the models are: its `Last-Modified`, or the shipped models' generation
+ * time while none is in use (so an update of the shipped models is another catalog too).
+ */
+type RemoteModels = { readonly models: readonly Model<Api>[]; readonly catalogAt: number };
+
 /** What a check changes of its object: the models from pi.dev, and when they were last refreshed. */
 type CatalogLive = {
-	readonly remote: Writable<readonly Model<Api>[]>;
+	readonly remote: Writable<RemoteModels>;
 	readonly refreshedAt: Writable<ModelsRefreshedAt>;
 };
 
@@ -174,10 +176,8 @@ class PiDevCatalog {
 	readonly #cache: CatalogCache;
 	// The entry checked last, for the next fetch's validator; read and written by this object only.
 	#saved: ModelsStoreEntry | undefined;
-	// When the next scheduled check is due (the saved file's, then each check's).
-	#dueAt = 0;
-	// Wakes the schedule when `#dueAt` moved (a person's Refresh checked).
-	#moved = Promise.withResolvers<void>();
+	// When the next check is due: the saved file's time, then each check's (a person's Refresh moves it too).
+	readonly #schedule = new CheckSchedule();
 	#running: Promise<CheckOutcome> | undefined;
 
 	constructor(source: CatalogSource, live: CatalogLive) {
@@ -193,28 +193,19 @@ class PiDevCatalog {
 		this.#live.remote.set(remoteModels(providerType, this.#saved));
 		// Without checks, nothing is refreshed: the time is not shown.
 		if (origin !== null) this.#live.refreshedAt.set(refreshedOf(this.#saved));
-		this.#dueAt = savedDueAt(this.#saved);
+		this.#schedule.dueAt(savedDueAt(this.#saved));
 	}
 
 	/** Checks whenever a check is due, until `ctx` ends (the object's live routine); a failure is reported. */
 	async schedule(ctx: Context): Promise<void> {
 		if (this.#source.origin === null) return;
-		for (;;) {
-			const wait = this.#dueAt - Date.now();
-			if (wait > 0) {
-				// Until the check is due, or a Refresh moved it.
-				const { context, cancel } = withCancel(ctx);
-				await Promise.race([sleep(wait, context).catch(() => {}), this.#moved.promise]);
-				cancel();
-				ctx.abortSignal?.throwIfAborted();
-				continue;
-			}
+		await this.#schedule.run(async (ctx) => {
 			const outcome = await this.check(ctx.abortSignal ?? NEVER);
 			if (outcome.kind === "failed") {
 				const what = `providers: the catalog of ${this.#source.providerType} was not refreshed`;
 				reportError(what, outcome.reason, ctx);
 			}
-		}
+		}, ctx);
 	}
 
 	/**
@@ -263,20 +254,13 @@ class PiDevCatalog {
 			return { kind: "failed", reason: `not saved (${error instanceof Error ? error.name : "an error"})` };
 		}
 		this.#live.refreshedAt.set(refreshedOf(entry));
-		this.#next(CATALOG_REFRESH_MS);
+		this.#schedule.dueIn(CATALOG_REFRESH_MS);
 		return DONE;
 	}
 
 	/** Schedules the check after a failed one (`failedCheckWait`). */
 	#retry(): void {
-		this.#next(failedCheckWait(this.#saved));
-	}
-
-	/** Moves the next scheduled check to `ms` from now, and wakes the schedule. */
-	#next(ms: number): void {
-		this.#dueAt = Date.now() + ms;
-		this.#moved.resolve();
-		this.#moved = Promise.withResolvers<void>();
+		this.#schedule.dueIn(failedCheckWait(this.#saved));
 	}
 }
 
@@ -307,13 +291,18 @@ function refreshedOf(entry: ModelsStoreEntry | undefined): ModelsRefreshedAt {
 /** When the shipped models were generated (0 when the manifest doesn't say: every catalog pi.dev published is newer). */
 const SHIPPED_AT = getBuiltinModelDataGeneratedAt() ?? 0;
 
-/** `entry`'s chat models of `providerType` when it is newer than the shipped models; none otherwise. */
-function remoteModels(providerType: ProviderTypeId, entry: ModelsStoreEntry | undefined): readonly Model<Api>[] {
-	if (entry === undefined || (entry.lastModified ?? 0) <= SHIPPED_AT) return NO_MODELS;
-	return entry.models.filter(
+/** `entry`'s chat models of `providerType` and its `Last-Modified` when it is newer than the shipped models; none otherwise. */
+function remoteModels(providerType: ProviderTypeId, entry: ModelsStoreEntry | undefined): RemoteModels {
+	const catalogAt = entry?.lastModified ?? 0;
+	if (entry === undefined || catalogAt <= SHIPPED_AT) return NO_REMOTE;
+	const models = entry.models.filter(
 		(model): model is Model<Api> => model.provider === providerType && isModelType(model, "chat"),
 	);
+	return { models, catalogAt };
 }
+
+/** No pi.dev catalog in use: the shipped models alone. Never changed. */
+const NO_REMOTE: RemoteModels = { models: [], catalogAt: SHIPPED_AT };
 
 /** No entry for the provider (yet). */
 const NONE: Loaded = { kind: "none" };
@@ -341,8 +330,15 @@ async function loadedOf(type: ModelProviderType, context: Context): Promise<Load
 	}
 }
 
-/** The code of a Refresh whose check failed (pi.dev unreachable or answering an error): the page says it couldn't. */
-const REFRESH_FAILED = providersPlugin.id("refresh-failed");
+/**
+ * The error of a Refresh of `subject`'s models whose check failed for `reason` (its source unreachable or answering an
+ * error): the page says it couldn't.
+ */
+export function refreshFailed(subject: string, reason: string): PluginError {
+	return new PluginError(providersPlugin.id("refresh-failed"), `providers: ${subject}'s models: ${reason}`, {
+		message: messages.message("refreshFailed"),
+	});
+}
 
 /** No models; never changed. */
 const NO_MODELS: readonly Model<Api>[] = [];

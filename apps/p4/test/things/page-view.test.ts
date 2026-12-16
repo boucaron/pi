@@ -22,7 +22,7 @@ function app(id: string): RegisteredApp {
 		component: () => null,
 		route: undefined,
 		settingsPiece: undefined,
-		frame: undefined,
+		chrome: undefined,
 		listed: true,
 	};
 }
@@ -71,7 +71,7 @@ function routeOf(app: RegisteredApp): Route {
 	};
 }
 
-const ELSEWHERE: Route = { kind: "me" };
+const ELSEWHERE: Route = { kind: "unknown" };
 
 describe("what the page still draws", () => {
 	const lab = app("acme.lab.app");
@@ -85,8 +85,8 @@ describe("what the page still draws", () => {
 
 	it("keeps the very page drawn last while the next address loads, nothing changed", () => {
 		assert.equal(drawnPage(LOADING, last, ELSEWHERE, apps), last);
-		const me: PageShown = { kind: "me" };
-		assert.equal(drawnPage(LOADING, me, ELSEWHERE, apps), me);
+		const unknown: PageShown = { kind: "unknown" };
+		assert.equal(drawnPage(LOADING, unknown, ELSEWHERE, apps), unknown);
 	});
 
 	it("re-resolves a kept app page by its id from the live registry: a new registry, then a replaced registration", () => {

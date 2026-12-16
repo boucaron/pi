@@ -1,17 +1,15 @@
 // The rail's data (target §20, "The rail"): the app's frame keeps what outlives the rail's components and makes the
 // rail's model of it; the rail's components hold what they draw through the model's level source.
 // A level is held only while open and reads only what it draws, so a fold stops it. The rail stays mounted (the phone's
-// drawer keeps it while closed), so closing and reopening the drawer sends nothing. Expansion is page state (a page
-// slot per rail root and level, so it outlives a reload of the coding plugin): a level on the address's path opens when
-// the path first reaches it, then only the person's folds and expansions decide.
+// drawer keeps it while closed), so closing and reopening the drawer sends nothing. Expansion is kept in page slots per
+// rail root and level (`rail-folds.ts`): a level on the address's path opens when the path first reaches it, then only
+// the person's folds and expansions decide, and those are kept on this device.
 
 import type { KindName, PathRow, Workspace, WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	Apps,
 	type Held,
 	type Hold,
-	plugin,
-	slotOf,
 	type Target,
 	useHost,
 	useKindGrouping,
@@ -20,15 +18,16 @@ import {
 	useManagedThings,
 	useMessageText,
 	useNames,
-	usePageSlot,
 	useRegistry,
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
+import { MentionTypes } from "@earendil-works/p4/v1/web/mentions";
 import {
 	createContext,
 	useCallback,
 	useContext,
+	useEffect,
 	useLayoutEffect,
 	useMemo,
 	useState,
@@ -41,6 +40,7 @@ import {
 	type CodingRailSection,
 	CodingRailSections,
 } from "./contract.web.ts";
+import { foldLevel, reachLevels, useOpening } from "./rail-folds.ts";
 import {
 	type HeldLevel,
 	isSelected,
@@ -48,7 +48,6 @@ import {
 	type LevelFacts,
 	type LevelMay,
 	type LevelSource,
-	type Opening,
 	type RailActs,
 	type RailModel,
 	type RailSelection,
@@ -69,13 +68,36 @@ export function useRailRoot(): WorkspaceId | undefined {
 	return useContext(RailRoot);
 }
 
+/** Tells the app's frame the place the start composer makes its session at (`undefined`: it closed). */
+const StartPlace = createContext<(place: WorkspaceId | undefined) => void>(() => {});
+
+/** Provides the frame's `StartPlace` setter to the app's main area. */
+export const StartPlaceProvider = StartPlace.Provider;
+
 /**
- * The rail's model for the app rooted at `root` (the address's `path` and `focus`): one object while what it is made
- * of stays (see the file's head).
+ * Selects `place` in the rail while the caller is mounted: the start composer's Where, so the rail shows where the
+ * session will be made. Outside the app (a view drawn alone) it does nothing.
  */
-export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus: Target | null): RailModel {
+export function useStartPlace(place: WorkspaceId): void {
+	const show = useContext(StartPlace);
+	useEffect(() => {
+		show(place);
+		return () => show(undefined);
+	}, [show, place]);
+}
+
+/**
+ * The rail's model for the app rooted at `root` (the address's `path` and `focus`; `start`, the start composer's Where
+ * while it shows, selected in place of the focus): one object while what it is made of stays (see the file's head).
+ */
+export function useRailModel(
+	root: WorkspaceId,
+	path: readonly PathRow[],
+	focus: Target | null,
+	start: WorkspaceId | undefined,
+): RailModel {
 	const [switches, setSwitches] = useRailSwitches();
-	const selected = useSelection(focus);
+	const selected = useSelection(start === undefined ? focus : { kind: "workspace", workspace: start });
 	const host = useHost();
 	// What the main area shows, mirrored from the address for the rows (each reads whether it is the one): made with
 	// the address it starts at, so the first frame already shows it.
@@ -83,15 +105,17 @@ export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus:
 	useLayoutEffect(() => frame.select(selected), [frame, selected]);
 	// A level on the address's path opens the first time the path reaches it (from then on only the person's folds and
 	// expansions decide: leaving the path folds nothing); before the browser draws.
-	useLayoutEffect(() => {
-		for (const row of path) {
-			const opening = slotOf(host, RailOpenings, openingKey(root, row.workspace));
-			if (opening.read() === undefined) opening.set("path");
-		}
-	}, [host, root, path]);
+	useLayoutEffect(
+		() =>
+			reachLevels(
+				root,
+				path.map((row) => row.workspace),
+				host,
+			),
+		[host, root, path],
+	);
 	const toggle = useCallback(
-		(workspace: WorkspaceId, open: boolean) =>
-			slotOf(host, RailOpenings, openingKey(root, workspace)).set(open ? "person" : "folded"),
+		(workspace: WorkspaceId, open: boolean) => foldLevel(root, workspace, open, host),
 		[host, root],
 	);
 	const state = useMemo(() => stateOf(frame, root), [frame, root]);
@@ -99,6 +123,7 @@ export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus:
 	const rows = useRegistry(CodingRailRows) ?? NO_ROWS;
 	const actions = useRegistry(CodingRailActions) ?? NO_ACTIONS;
 	const apps = useRegistry(Apps);
+	const mentionTypes = useRegistry(MentionTypes);
 	const iconOf = useKindIcon();
 	const names = useNames();
 	const appTitle = useMessageText();
@@ -108,8 +133,11 @@ export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus:
 			setSwitches,
 			toggle,
 			copyLink: (href) => navigator.clipboard.writeText(new URL(href, location.href).href),
+			leave: (session, next) => {
+				if (frame.selected()?.workspace === session) links.replace({ kind: "workspace", workspace: next });
+			},
 		}),
-		[setSwitches, toggle],
+		[setSwitches, toggle, frame, links],
 	);
 	const rootPath = useSameIds(
 		useMemo(() => {
@@ -131,6 +159,7 @@ export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus:
 				actions,
 				iconOf,
 				apps,
+				mentionTypes,
 				thingName: names.thing,
 				appTitle,
 				switches,
@@ -140,7 +169,23 @@ export function useRailModel(root: WorkspaceId, path: readonly PathRow[], focus:
 				act,
 				menus,
 			}),
-		[root, rootPath, sections, rows, actions, iconOf, apps, names, appTitle, switches, state, links, act, menus],
+		[
+			root,
+			rootPath,
+			sections,
+			rows,
+			actions,
+			iconOf,
+			apps,
+			mentionTypes,
+			names,
+			appTitle,
+			switches,
+			state,
+			links,
+			act,
+			menus,
+		],
 	);
 }
 
@@ -160,17 +205,6 @@ function useSelection(focus: Target | null): RailSelection | undefined {
 						: undefined,
 		[kind, workspace, thing],
 	);
-}
-
-/**
- * How each level stands in the rail (`Opening`), per rail root and level: page state, so a reload of the coding plugin
- * keeps the folds (none yet: folded, or opened when the address's path reaches it).
- */
-const RailOpenings = plugin("pi.coding").pageSlot<Opening | undefined>("rail-opening", { initial: undefined });
-
-/** The part of `RailOpenings` level `workspace` of the rail rooted at `root` keeps. */
-function openingKey(root: WorkspaceId, workspace: WorkspaceId): string {
-	return `${root}:${workspace}`;
 }
 
 /**
@@ -205,9 +239,7 @@ class Selected {
 function stateOf(frame: Selected, root: WorkspaceId): RailState {
 	return {
 		useSelected: (row) => useSyncExternalStore(frame.subscribe, () => isSelected(row, frame.selected())),
-		useSelectedAmong: (rows) =>
-			useSyncExternalStore(frame.subscribe, () => rows.some((row) => isSelected(row, frame.selected()))),
-		useOpening: (workspace) => usePageSlot(RailOpenings, openingKey(root, workspace))[0] ?? "folded",
+		useOpening: (workspace) => useOpening(root, workspace),
 	};
 }
 

@@ -62,6 +62,8 @@ export {
 	type InterfaceHeld,
 	type SessionObjects,
 } from "./harness-part.ts";
+// What shows a thing to the people viewing the session (the things tools' `open` emits through it; another part may).
+export { Shows } from "./shown-things.ts";
 export {
 	type ExactPart,
 	type InterfaceHarness,
@@ -246,13 +248,12 @@ export type OpenHarness = {
 	 */
 	readonly objects: SessionObjects | undefined;
 	/**
-	 * Where conversation `conversation` works now: while a run is under way, where that run started (a move applies
-	 * from its next run); else its own location, else its owner's, else the session's.
+	 * Where conversation `conversation` works now: its own location, else its owner's, else the session's (a move
+	 * applies from its next request or tool call, also in a run under way).
 	 */
 	location(conversation: ConversationKey, context: Context): Promise<Location | undefined>;
 	/**
-	 * Where each conversation works now, live, by its key (a JSON record, as every watchable's value): a running one
-	 * where its run started (pinned at the run's first call for its environment, until the run ends), else the root and
+	 * Where each conversation works now, live, by its key (a JSON record, as every watchable's value): the root and
 	 * each conversation with a location of its own where the settings want them; a conversation working nowhere is left
 	 * out. What follows the places the agents work in (the prompt plugin's AGENTS.md loads) opens and closes by it.
 	 */
@@ -295,4 +296,5 @@ export type OpenHarness = {
 };
 
 /** The open harness (see `OpenHarness`); `undefined` until it is open. */
-export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 1 });
+// 2: `submit` takes `entry` (a drawn input): a consumer built against 1 never binds to an open harness that ignores it.
+export const SessionHarness = harnessPlugin.registry<OpenHarness, OpenHarness | undefined>("session", { version: 2 });

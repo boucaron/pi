@@ -1,11 +1,11 @@
 // The window's page of one Pi: the page fills all of the window, in SwiftUI's `WebView`, under the window's transparent
 // bar (PiWindow.swift, which holds the bar, the Pi switcher and the window's Pi, and makes a new page for each Pi the
 // window switches to), whose window buttons float over the page (the page learns where through the safe areas). In full
-// screen macOS shows the bar, its window buttons and the switcher, only while the menu bar shows, and the page's top
-// bar makes room for them in step (ChromeTracker.swift). Until the page is ready, the cover in the page's background
-// colour covers it (WindowCover.swift), saying the window's state; the page is out of the accessibility tree then, and
-// out of the keyboard (PageKeyboard.swift). The window drags from the parts of the titlebar area the page marks for
-// dragging and answers free (TitlebarDrag.swift).
+// screen the bar stays, as a browser's toolbar does (as Safari's); macOS reveals its window buttons in place while the
+// menu bar shows, and the page's top bar makes room for them in step (ChromeTracker.swift). Until the page is ready,
+// the cover in the page's background colour covers it (WindowCover.swift), saying the window's state; the page is out
+// of the accessibility tree then, and out of the keyboard (PageKeyboard.swift). The window drags from the parts of the
+// titlebar area the page marks for dragging and answers free (TitlebarDrag.swift).
 //
 // The page reaches its Pi by the best route the directory of Pis knows (PiDirectory.swift), else where p4 keeps a Pi of
 // that name; the default Pi's start (LocalPi.swift) on its cover. As it goes (the window switching away), it tells the
@@ -65,9 +65,9 @@ struct PiPage: View {
 			if !state.isShown {
 				Cover(
 					state: state, moving: appMove?.phase.isMoving == true, local: model?.localPi?.state,
-					signIn: { model?.signIn() },
-					showAnyway: { model?.showAnyway() }, start: { model?.localPi?.startAsked() },
-					askAgain: { model?.askAgain() },
+					signIn: { model?.pageModel.signIn() },
+					showAnyway: { model?.pageModel.showAnyway() }, start: { model?.localPi?.startAsked() },
+					askAgain: { model?.pageModel.askAgain() },
 					named: model?.localPi == nil ? directory.flatMap { NamedPiLine(pi, in: $0) } : nil)
 			}
 		}
@@ -81,10 +81,13 @@ struct PiPage: View {
 					shown: route, localPi: started, refreshPis: refreshPis)
 			self.model = model
 			windowPage.model = model
-			await model.run()
+			// The window's model, its page with it, lives as long as the run: a page switched away from goes once its
+			// requests end.
+			await model.pageModel.run()
+			extendLifetime(model)
 		}
 		.onDisappear {
-			route = model?.shownRoute ?? route
+			route = model?.pageModel.shownRoute ?? route
 			model?.detach()
 			// The page of the Pi switched to may have told the window its own already.
 			if windowPage.model === model { windowPage.model = nil }

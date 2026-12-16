@@ -31,10 +31,18 @@ import {
 	unknown,
 	ViewId,
 	viewer,
+	whileFollowed,
 } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
-import { ConversationKey, Location, LocationInput, ModelChoice, ToolsAllowlist } from "@earendil-works/p4/v1/harness";
-import { MentionPart } from "@earendil-works/p4/v1/mentions";
+import {
+	ConversationKey,
+	Location,
+	LocationInput,
+	ModelChoice,
+	SentMention,
+	ToolsAllowlist,
+} from "@earendil-works/p4/v1/harness";
+import { defineMentionType, MentionPart } from "@earendil-works/p4/v1/mentions";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
@@ -379,6 +387,18 @@ export const SessionWorkspace = sessionsPlugin.workspace("session", {
 	summary: SessionSummary,
 });
 
+/** What a session mention names: a session, by id. */
+export const SessionSubject = obj({ session: SessionId });
+
+/** What a session mention names (see `SessionSubject`). */
+export type SessionSubject = Static<typeof SessionSubject>;
+
+/**
+ * Sessions: the plugin's mention type (target §6, §18), so a message names another session ("as in @Fix login"); its
+ * agents read the session's name and path where they have a role there.
+ */
+export const SessionMention = defineMentionType(sessionsPlugin.id("session"), SessionSubject);
+
 /**
  * What a new session starts with where nothing else is chosen: its model, its location (`null`: This device's home),
  * whether it is shared (people from above see it), the view it opens with (`null`: its kind's first).
@@ -544,46 +564,63 @@ export const Withdraw = obj({ item: int({ min: 1 }) });
 export const Withdrawal = oneOf("withdrawn", "gone");
 
 /**
- * Where an input of the conversation stands now (`AgentConversation.end`): still `queued`, `placed` (its run took it)
- * or `withdrawn` (a Stop, or its sender, took it out before it ran).
+ * A queued message of the caller's that a Stop withdrew, until one of their composers takes it back into the draft: its
+ * queued item's id, its words and its mentions at their places.
  */
-export const QueueEnd = oneOf("queued", "placed", "withdrawn");
+export const Returned = obj({ item: int({ min: 1 }), said: str(), mentions: arr(SentMention) });
 
-/** Where an input of the conversation stands now (see `QueueEnd`). */
-export type QueueEnd = Static<typeof QueueEnd>;
+/** A queued message of the caller's that a Stop withdrew (see `Returned`). */
+export type Returned = Static<typeof Returned>;
+
+/**
+ * What a compaction asked by hand takes: what the summary should keep, in the asker's words (left out: Durable's own
+ * summary), as long as a message may be.
+ */
+export const Compact = obj({ instructions: opt(str({ min: 1, max: SAID_MAX })) });
+
+/** What a compaction asked by hand takes (see `Compact`). */
+export type Compact = Static<typeof Compact>;
+
+/**
+ * The command a session's composer runs itself (`/compact [instructions]`, pi's): it asks for `compact` for a reader
+ * with Configure and never reaches the agent. As pi's built-in commands win over prompt templates, a template of this
+ * name is left out.
+ */
+export const COMPACT_COMMAND = "compact";
 
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with images as references, earlier pages and an image's bytes (Read), `submit` (Send:
  * every message, a turn, a steering message, a queued follow-up), `withdraw` (Send: a queued message taken back, only
- * by its sender), `end` (Send: where an input of the conversation stands now, queued, placed or withdrawn, answered at
- * once: a sender's composer asks it when its message leaves the queue, and takes back one a Stop withdrew) and `abort`
- * (Stop). Its ticks are named like the agent thing's, so `admitBySessionAccess` grants
- * each one the caller's answer on A carries (Send and Stop include Read).
+ * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
+ * into a draft once, on any device), `abort` (Stop) and `compact` (Configure: the earlier context summarized now, the
+ * summary placed at once when idle, else at the run's next step). Its ticks are named like the agent thing's, so
+ * `admitBySessionAccess` grants each one the caller's answer on A carries (Send, Stop and Configure include Read).
  * Images travel as references (`ImageReference`), never as bytes: a window of screenshots would weigh megabytes. The
  * transcript plugin draws it.
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
-	// 6: `end` (5's `settled` waited for the input to leave the queue). An older holder waits `contract_mismatch` (a page
-	// from before reloads).
-	version: 6,
+	// An older holder waits `contract_mismatch` (a page from before reloads).
+	version: 9,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
-	state: { view: unknown() },
+	state: { view: unknown(), returned: whileFollowed(arr(Returned)) },
 	methods: {
 		entries: method(EntriesQuery, EntriesPage),
 		image: method(ImageRef, bytes()),
 		submit: method(Send),
 		withdraw: method(Withdraw, Withdrawal),
-		end: method(obj({ submission: int({ min: 1 }) }), QueueEnd),
+		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
+		compact: method(Compact),
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "image"] },
-		send: { gives: ["submit", "withdraw", "end"] },
+		send: { gives: ["submit", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort"] },
+		configure: { gives: ["compact"] },
 	},
 });
 

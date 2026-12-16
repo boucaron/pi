@@ -1,5 +1,6 @@
 // The mentions plugin's web contract (`@earendil-works/p4/v1/web/mentions`): how the page finds, shows, opens mentions.
-// A `Source` is a component rendered while a query is typed: it reports what it found per query, never returns it.
+// A `Source` is a component rendered while a query is typed: it reports what it found per query, never returns it; the
+// list of their reports as the composer's `@` and the command menu's Go to show it (`useReportedList`).
 
 import {
 	arr,
@@ -37,6 +38,19 @@ export {
 } from "./mention-drag.ts";
 export { useMentionSearch } from "./mention-search.ts";
 export { byRank } from "./rank.ts";
+export {
+	groupOrder,
+	groupRank,
+	type ListGroup,
+	type ListItem,
+	type ListLimits,
+	type ListReport,
+	type ListSource,
+	type ReportedList,
+	type ShownGroup,
+	type ShownList,
+	useReportedList,
+} from "./reported-list.ts";
 export { type ThingMentionPage, thingMention } from "./things-web.ts";
 
 /** A type's page side: how `@` and cmd+K find it, how a mention of it looks, where a click on one goes. */
@@ -56,6 +70,11 @@ export type MentionTypePage<R extends JsonValue> = {
 	 * for a subject: the chip opens nothing.
 	 */
 	readonly open?: (subject: R, label: string, where: MentionWhere) => OpenAt | undefined;
+	/**
+	 * A quick look at a sent mention, which a press on its chip shows instead of going where `open` says (a picture's
+	 * file full screen); none: the chip opens as `open` says.
+	 */
+	readonly look?: MentionLook<R>;
 	/** What a screen reader says a chip of `subject` is ("person"); none: the title. */
 	readonly describe?: (subject: R) => MessageData;
 	/**
@@ -81,6 +100,29 @@ export type MentionTypePage<R extends JsonValue> = {
 	 * reads every path.
 	 */
 	readonly pathReader?: ComponentType<PathReaderProps<R>>;
+};
+
+/**
+ * A type's quick look (`MentionTypePage.look`): whether a mention of `subject` labelled `label` has one (a file's when
+ * it is a picture), and the component drawing it, mounted beside the transcript's rows while it shows.
+ */
+export type MentionLook<R extends JsonValue> = {
+	readonly shows: (subject: R, label: string) => boolean;
+	readonly component: ComponentType<LookProps<R>>;
+};
+
+/**
+ * What a quick look is drawn with: the mention, where its chip is, the chip it grows from (`origin`), where the chip
+ * opens it otherwise (`open`, `undefined` where it opens nothing here: the look's Open in tab), and `ended`, called once
+ * it closed (`closed`) or could not show (`failed`: the chip then opens as `open` says, where the reason shows).
+ */
+export type LookProps<R extends JsonValue> = {
+	readonly subject: R;
+	readonly label: string;
+	readonly where: MentionWhere;
+	readonly origin: Element | null;
+	readonly open: (() => void) | undefined;
+	readonly ended: (how: "closed" | "failed") => void;
 };
 
 /**
@@ -133,7 +175,9 @@ export type SourceProps<R extends JsonValue> = {
 /**
  * What a source found for `query`: its items (20 at most), whether more may still come (`done: false`), whether they
  * are one step of a path (`step`: a folder's entries, as a shell lists them; its group shows more of them), and, when
- * the search failed, what the list says instead of "Nothing found" (`error`).
+ * the search failed, what the list says instead of "Nothing found" (`error`). No items and `done: false` says nothing
+ * found yet (a search on its way): the list keeps what the source found before, shown and never picked, until its next
+ * report with items or `done`.
  */
 export type Found<R extends JsonValue> = {
 	readonly query: string;

@@ -63,6 +63,7 @@ import type {
 	ContextView,
 	Conversation,
 	ConversationAbortOptions,
+	ConversationAbortResult,
 	ConversationCreateOptions,
 	ConversationHandle,
 	ConversationInit,
@@ -176,7 +177,7 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 		return this.#host.create({ kind: "fork", parentId: this.id, at, ownership: options.ownership }, options, context);
 	}
 
-	async abort(context: Context, options?: ConversationAbortOptions): Promise<void> {
+	async abort(context: Context, options?: ConversationAbortOptions): Promise<ConversationAbortResult> {
 		this.#host.tasks.resume();
 		return this.#host.tasks.abortConversation(this.id, options?.background === true, context);
 	}
@@ -191,8 +192,11 @@ class ConversationImpl<Tool extends ToolRegistration> implements Conversation {
 	}
 }
 
-/** Request identity of a Harness's model requests: pi-ai's defaults with provider attribution to pi. */
-export const DEFAULT_HARNESS_IDENTITY: ClientIdentity = { attribution: PI_ATTRIBUTION };
+/**
+ * Request identity of a Harness's model requests: pi-ai's defaults with `client: "pi-durable"` and provider
+ * attribution to pi.
+ */
+export const DEFAULT_HARNESS_IDENTITY: ClientIdentity = { attribution: PI_ATTRIBUTION, client: "pi-durable" };
 
 /**
  * `HarnessOptions.models` as a function with `HarnessOptions.identity` applied. A plain `Models` is wrapped once; a

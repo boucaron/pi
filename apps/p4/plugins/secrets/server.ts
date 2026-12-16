@@ -7,8 +7,10 @@ import {
 	type Context,
 	contribute,
 	defineFacet,
+	type FacetHost,
 	method,
 	obj,
+	type P4Principal,
 	type Reference,
 	ThingId,
 } from "@earendil-works/p4/v1";
@@ -25,6 +27,8 @@ import { Secrets } from "./contract.server.ts";
 import { FileVaultKind, VaultV1 } from "./contract.ts";
 import { EncryptedValueStore, serveEncryptedValueStore } from "./encrypted-value-store.ts";
 import { fileVaultBackend, fileVaultOf } from "./file-vault.ts";
+import { MacKeychainKind } from "./keychain-kind.ts";
+import { macKeychainBackend } from "./macos-vault.ts";
 import { SECRETS_OWNER } from "./own.server.ts";
 import { secretsPlugin } from "./plugin.ts";
 import { serveVaultCarryOver, VaultCarryOver } from "./restore-carry-over.ts";
@@ -42,6 +46,7 @@ import {
 	sanitizeVaultError,
 	secretError,
 	serveVaultBackends,
+	type VaultBackend,
 	type VaultBackendLookup,
 	VaultBackends,
 	vaultBackendByKind,
@@ -50,6 +55,7 @@ import {
 import { creationLock, serveVaultMigration } from "./vault-migration.ts";
 import { serveVaultRecovery } from "./vault-recovery.ts";
 import { keyFor, type RegisteredVault, usesVault } from "./vault-selection.ts";
+import { serveVaultSettings } from "./vault-settings.server.ts";
 
 const PUT_ATTEMPTS = 4;
 const CLEANUP_PAGE = 50;
@@ -65,7 +71,12 @@ const FileVaultProvisioner = secretsPlugin.local("file-provisioner", {
 	members: { provision: method(obj({ vault: ThingId })) },
 });
 
-export default defineFacet((host) => {
+export default defineFacet((host) =>
+	serveSecrets(host, process.platform === "darwin" ? macKeychainBackend() : undefined),
+);
+
+/** Serves Secrets and the custodians available on this server. */
+export function serveSecrets(host: FacetHost<P4Principal>, keychain: VaultBackend | undefined): void {
 	// A deleted thing's secrets are retired with it, in the things store's retirement of the thing.
 	contribute(host, secretsPlugin.id("cleanup"), (self) => {
 		const things = self.get(ThingRecords, {});
@@ -78,8 +89,9 @@ export default defineFacet((host) => {
 	serveEncryptedValueStore(host);
 	serveVaultMigration(host);
 	serveVaultBackends(host);
-	serveVaultCarryOver(host);
+	serveVaultCarryOver(host, keychain !== undefined);
 	serveVaultRecovery(host);
+	serveVaultSettings(host);
 	contribute(host, secretsPlugin.id("file-backend"), (self) => {
 		const runtime = self.registry(ServerRuntime);
 		self.contribute(
@@ -88,6 +100,10 @@ export default defineFacet((host) => {
 		);
 	});
 	thingInterface(host, VaultV1);
+	if (keychain !== undefined) {
+		thingServer(host, MacKeychainKind, { implement: () => ({}) });
+		contribute(host, secretsPlugin.id("keychain-backend"), (self) => self.contribute(VaultBackends, keychain));
+	}
 	thingServer(host, FileVaultKind, {
 		implement: () => ({}),
 		making: async ({ thing, by }, ctx) => {
@@ -220,7 +236,7 @@ export default defineFacet((host) => {
 		},
 		{ untraced: true },
 	);
-});
+}
 
 /** Ciphertext may outlive a failed put, but a Things row never points at a not-yet-written encrypted value. */
 async function put(

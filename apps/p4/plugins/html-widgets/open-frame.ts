@@ -2,7 +2,10 @@
 // agents' `frames` lists. It reports the frame's size and whether it is in front, each time either changes, and again
 // when the page's connection comes back (the server may have forgotten it meanwhile); posts the code it is asked to run
 // into the frame once the bridge listens, each ask once; passes the bridge's answers back; and says `closed` as the
-// frame goes, so it leaves the list before its hold's linger ends.
+// frame goes, so it leaves the list before its hold's linger ends. The frame's live value (`pi.presence.set`) counts
+// only once a report claimed the frame: the last one set is kept for that frame, sent as soon as a report of the link
+// succeeded, and again after each report anew (the connection back, a new link), so one set early or while the link
+// was down is not lost; a frame loaded since (another version, a reload) starts with none.
 
 import { reportError, type WorkspaceId } from "@earendil-works/p4/v1";
 import { PageConnection, useAction, useHeld, useRegistry } from "@earendil-works/p4/v1/web";
@@ -13,7 +16,10 @@ import { BRIDGE_CHANNEL, sameSeen, type ViewMessage } from "./own.ts";
 /** What a frame's hold reads: the asks waiting in it. */
 const FRAME_READ = ["asks"] as const;
 
-/** The frame loaded now: where it is seen from, the widget, the version, its address, its element and whether it listens. */
+/**
+ * The frame loaded now: where it is seen from, the widget, the version, its address, its element and whether it
+ * listens.
+ */
 export type OpenFrame = {
 	readonly workspace: WorkspaceId;
 	readonly widget: WidgetId;
@@ -25,8 +31,19 @@ export type OpenFrame = {
 	readonly listening: boolean;
 };
 
-/** Holds the frame loaded now (see the file's head); answers what passes an answer of its bridge on. */
-export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
+/**
+ * What the frame loaded now gives its view: its id (`undefined` while none is loaded), what passes an answer of its
+ * bridge on, and what passes its live value for the others on (`pi.presence.set`). Both one function for as long as the
+ * frame's link.
+ */
+export type OpenedFrame = {
+	readonly frame: FrameId | undefined;
+	readonly answered: (answer: FrameAnswer) => void;
+	readonly present: (json: string) => void;
+};
+
+/** Holds the frame loaded now (see the file's head). */
+export function useOpenFrame(open: OpenFrame): OpenedFrame {
 	const { workspace, widget, version, url, element, listening } = open;
 	// This load's own id: a new one for each address loaded.
 	const frame = useMemo(() => (url === undefined ? undefined : newFrameId()), [url]);
@@ -43,6 +60,22 @@ export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
 	usePostedAsks(held?.data.asks, listening ? element : undefined);
 	// Its size and whether it is in front, told when either changes; its end, told as it goes.
 	const told = useRef<FrameSeen>(undefined);
+	// The last live value set, by the frame it was set in (a frame loaded since, another version, starts with none), and
+	// the claims of the frame: bumped as reports start anew; `claimed` is the one a report succeeded in, so the value goes
+	// once per claim.
+	const value = useRef<{ readonly frame: FrameId; readonly json: string } | undefined>(undefined);
+	const claims = useRef({ now: 0, claimed: -1 });
+	const sendValue = useEffectEvent(() => {
+		if (plain === undefined || value.current === undefined || value.current.frame !== frame) return;
+		const { json } = value.current;
+		// A lost live value is no error: the next one replaces it.
+		void call((ctx) => plain.present({ json }, ctx));
+	});
+	/** Reports start anew: the server may not know the frame, so its value waits for the next report's claim. */
+	const anew = useEffectEvent(() => {
+		told.current = undefined;
+		claims.current.now += 1;
+	});
 	const tell = useEffectEvent(() => {
 		const shown = element.current;
 		if (plain === undefined || shown === null) return;
@@ -55,8 +88,13 @@ export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
 		const before = told.current;
 		if (before !== undefined && sameSeen(before, seen)) return;
 		// Marked told once the server took it: a report that failed goes again at the next change.
+		const claim = claims.current.now;
 		void call((ctx) => plain.seen(seen, ctx)).then((done) => {
-			if (done.kind === "done") told.current = seen;
+			if (done.kind !== "done") return;
+			told.current = seen;
+			if (claims.current.now !== claim || claims.current.claimed === claim) return;
+			claims.current.claimed = claim;
+			sendValue();
 		});
 	});
 	// The connection back: the server may have lost the frame meanwhile (a restart, a reload of its plugin), and the
@@ -64,13 +102,13 @@ export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
 	const connection = useRegistry(PageConnection);
 	useEffect(() => {
 		if (connection !== "connected") return;
-		told.current = undefined;
+		anew();
 		tell();
 	}, [connection]);
 	useEffect(() => {
 		const shown = element.current;
 		if (plain === undefined || shown === null) return;
-		told.current = undefined;
+		anew();
 		tell();
 		const observer = new ResizeObserver(() => tell());
 		observer.observe(shown);
@@ -83,7 +121,7 @@ export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
 	}, [plain, element]);
 	// One function for as long as the frame's link: a call flips the action's `pending`, and an answer that changed with
 	// it would restart the bridge's listener in the view, dropping the errors it had queued.
-	return useCallback(
+	const answered = useCallback(
 		(answer: FrameAnswer) => {
 			if (plain === undefined) return;
 			void call((ctx) => plain.answer(answer, ctx)).then((done) => {
@@ -92,6 +130,16 @@ export function useOpenFrame(open: OpenFrame): (answer: FrameAnswer) => void {
 		},
 		[plain],
 	);
+	// Sent while a report of this link's claim succeeded; kept for the next claim otherwise.
+	const present = useCallback(
+		(json: string) => {
+			if (frame === undefined) return;
+			value.current = { frame, json };
+			if (claims.current.claimed === claims.current.now) sendValue();
+		},
+		[frame],
+	);
+	return useMemo(() => ({ frame, answered, present }), [frame, answered, present]);
 }
 
 /**

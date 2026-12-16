@@ -8,12 +8,16 @@
 // rewrites the entry Back or a move went to.
 //
 // A thing's address naming a kind's view holds that view's object while `Locate` loads, rendering nothing, so its hold
-// leaves with Locate's and the view the order confirms finds it held.
+// leaves with Locate's and the view the order confirms finds it held. A target's workspace is held from the first
+// render too (its own object for a workspace; for a thing, a person or a group, the ticks its view's commands read).
 //
 // A target the page already showed that moved is followed to its live path, `?view=`, a registered app's `?app=` and
 // the piece kept (nobody moved the page), also on a Back or Forward to an entry from before the move. One gone for the
 // reader is left in place (no history step, so Back never returns to it) for the nearest place above it the reader
 // still sees, the address's app kept; a cold link to it stays "Not available".
+//
+// The page host reads the page's part of the address only: a modal route opened, changed or closed over it decides
+// nothing anew, and every correction it writes keeps the modal route as the entry has it (`redirect`).
 
 import type { Contract, ParamsOf, PathRow, ViewId, WorkspaceId } from "@earendil-works/p4/v1";
 import {
@@ -29,7 +33,7 @@ import { type Route, useRoute } from "@earendil-works/p4/v1/web/kit";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { NO_READ } from "../api/v1/web/access.ts";
 import { LOADING, UNAVAILABLE, useCarriedHeld } from "../api/v1/web/held.ts";
-import { type Face, targetPath, useAddress } from "../api/v1/web/route.ts";
+import { currentAddress, type Face, pageOf, targetPath, useAddress } from "../api/v1/web/route.ts";
 import { type AppPick, appNamed, arrivalOf, pickApp, pickHomeApp } from "./app-order.ts";
 import { Apps, type RegisteredApp, type RegisteredApps } from "./apps.ts";
 import { DefaultApp } from "./default-app.ts";
@@ -41,14 +45,13 @@ import { useBindPageHost } from "./view-host.ts";
 import { Workspace } from "./workspace.ts";
 
 /**
- * What the page shows: `/me` and an unknown path (the chrome draws those), loading, unavailable ("Not available": a
- * target denied to this reader, at its full address or its arrival address, or an address naming another path than its
- * real one), failed (where the target is couldn't be read: its words), home with no app registered, an app drawing
- * the main area, or a target in its face. An app and a target carry the address's target (none at home), its path
- * rows and its own name (`end`: a thing's, person's or group's).
+ * What the page shows: an unknown path (the chrome draws it), loading, unavailable ("Not available": a target denied to
+ * this reader, at its full address or its arrival address, or an address naming another path than its real one),
+ * failed (where the target is couldn't be read: its words), home with no app registered, an app drawing the main area,
+ * or a target in its face. An app and a target carry the address's target (none at home), its path rows and its own
+ * name (`end`: a thing's, person's or group's).
  */
 export type PageShown =
-	| { readonly kind: "me" }
 	| { readonly kind: "unknown" }
 	| NotReady
 	| { readonly kind: "nothing" }
@@ -89,7 +92,7 @@ export type PageContent =
 
 /**
  * What the page shows for its address, the address replaced in place where it doesn't name its screen. A reading: any
- * number of callers (the frame, the switcher an app places) answer the same.
+ * number of callers (the frame, a second reader) answer the same.
  */
 export function usePageView(): PageShown {
 	const route = useRoute();
@@ -109,8 +112,9 @@ export function usePageView(): PageShown {
 	}, [showing]);
 	useEffect(() => {
 		// Only while the address is still the one decided for: a move since (Back during an arrival's read) is decided
-		// anew, never rewritten with this one's answer.
-		if (to !== undefined && to !== address && location.pathname + location.search === address) redirect(to);
+		// anew, never rewritten with this one's answer. A modal route closed since stays closed: the correction keeps the
+		// modal route the entry has when it is written.
+		if (to !== undefined && to !== address && pageOf(currentAddress()) === address) redirect(to);
 	}, [to, address]);
 	return shownOf(decided);
 }
@@ -259,10 +263,12 @@ function useDecided(): Decided {
 		(route.kind === "target" && located.kind === "ready" && !real);
 	// A workspace's own object, which the order reads (its kind, its Opens with) and every face of it shows: held from
 	// the first render, with the order's params, so the order finds it held; never where an app will draw it. Where the
-	// address names its view, with what that view reads: its members come with the first answer.
-	const own = target?.kind === "workspace" && !rejected && !appDraws(route);
+	// address names its view, with what that view reads: its members come with the first answer. A thing's (a person's,
+	// a group's) workspace the same way, for the ticks its view's commands read (the things plugin's `TargetCommands`,
+	// mounted with every hosted view): held with the first holds, not in a wave of its own once the view mounts.
+	const place = target !== undefined && !rejected && !appDraws(route) ? target.workspace : undefined;
 	const askedRead = useAskedWorkspaceRead(target?.kind === "workspace" ? view : undefined);
-	useCarriedHeld(Workspace, own ? { workspace: target.workspace } : undefined, askedRead ?? NO_READ);
+	useCarriedHeld(Workspace, place === undefined ? undefined : { workspace: place }, askedRead ?? NO_READ);
 	useHoldAskedView(rejected ? undefined : target, view, pick);
 	return useMemo(() => {
 		const decided = up ?? decide(route, located, real, follows, apps, app, pick);
@@ -367,7 +373,6 @@ function decide(
 	pick: ViewPick,
 ): Decided {
 	switch (route.kind) {
-		case "me":
 		case "unknown":
 			return shown(route);
 		case "home":

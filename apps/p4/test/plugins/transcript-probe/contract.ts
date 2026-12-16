@@ -18,7 +18,7 @@ import {
 	str,
 } from "@earendil-works/p4/v1";
 import { InputAuthor } from "@earendil-works/p4/v1/harness";
-import { type ModelId, ModelProviderV4, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
+import { type ModelId, ModelProviderV5, type ProviderTypeId } from "@earendil-works/p4/v1/providers";
 import { transcriptProbePlugin } from "./plugin.ts";
 
 /**
@@ -27,7 +27,7 @@ import { transcriptProbePlugin } from "./plugin.ts";
  * probe lets it (`letAnswer`).
  */
 export const ProbeProvider = transcriptProbePlugin.thing("provider", {
-	implements: ModelProviderV4,
+	implements: ModelProviderV5,
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	ticks: {},
@@ -99,8 +99,6 @@ export const TranscriptProbe = transcriptProbePlugin.remote("writer", {
 		say: method(obj({ text: str(), images: opt(int({ min: 1 })), from: opt(InputAuthor) })),
 		/** Submits `text` by `from` as a follow-up through Durable: queued while a run goes on (`busy`). */
 		queue: method(obj({ text: str(), from: InputAuthor })),
-		/** Withdraws every queued input, as a Stop does (each settles unanswered, aborted, never placed). */
-		clearQueue: method(obj({})),
 		/**
 		 * Another plugin's message saying `text`, of a kind nothing draws (`probe.foreign`): appended with its model
 		 * message, or `queued` as a follow-up input placed as that kind.

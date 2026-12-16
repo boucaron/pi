@@ -1,28 +1,59 @@
 // A version of a widget in its sandboxed frame, as the widget view draws it.
 // The one-time address is asked again for each version shown, and again when the frame loads a second time (its pane
 // moved, which reloads an iframe, or the widget reloaded itself): an address is good for one load. A refused one shows
-// its words, never another version's frame. The bridge's messages are taken from that frame alone and are untrusted (`bridge-message.ts`). Each reported
-// text goes once per frame, in batches. The frame loaded now is linked to the server while it is open (`open-frame.ts`);
-// a value the widget sends (`pi.send`) goes to the widget's `send`, and the bridge is told whether it was delivered.
+// its words, never another version's frame. The bridge's messages are taken from that frame alone and are untrusted
+// (`bridge-message.ts`). Each reported text goes once per frame, in batches. The frame loaded now is linked to the
+// server while it is open (`open-frame.ts`); a value the widget sends (`pi.send`) goes to the widget's `send`, and the
+// bridge is told whether it was delivered.
+// The widget's state (`pi.state`) goes into the frame once its bridge listens and again at each change (Chord's deltas
+// on the hold, the value whole across the frame's boundary); a change the frame makes goes to the widget's
+// `changeState`, and the bridge is told the revision that holds it, or why it was refused. Chord sends the state that
+// holds a change before the change's answer, and a frame shown a value holding a change it still has on top would show
+// it twice (an append, a splice): a value waits only for the frame's changes sent before it came, and once their
+// answers came the frame hears their `changed` first, then that value (the newest so released). Changes sent later
+// don't hold it, so a frame changing all the time still sees others' values about one round trip late.
 
 import type { WorkspaceId } from "@earendil-works/p4/v1";
 import { reportError } from "@earendil-works/p4/v1";
 import { type Access, ErrorLine, useAction, useMessages } from "@earendil-works/p4/v1/web";
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { bridgeMessage, withinSend } from "./bridge-message.ts";
-import { ERRORS_MAX, type ErrorReport, type WidgetId, type WidgetKind } from "./contract.ts";
+import {
+	ERRORS_MAX,
+	type ErrorReport,
+	type PresentRow,
+	type WidgetId,
+	type WidgetKind,
+	type WidgetState,
+} from "./contract.ts";
 import { messages } from "./messages.ts";
 import { useOpenFrame } from "./open-frame.ts";
-import { BRIDGE_CHANNEL, type ViewMessage } from "./own.ts";
+import { BRIDGE_CHANNEL, type PresentPerson, type ViewMessage } from "./own.ts";
+import { STATE_SCRIPT } from "./state-bridge.generated.ts";
 import styles from "./widgets.module.css";
 
-/** What a framed widget gets: where it is seen from, the widget, its Read, and the version to show. */
+/** What a framed widget gets: where it is seen from, the widget, its Read, its state, and the version to show. */
 export type FramedWidgetProps = {
 	readonly workspace: WorkspaceId;
 	readonly widget: WidgetId;
 	readonly read: Access<typeof WidgetKind.contract, "read">;
+	readonly state: WidgetState;
+	readonly present: readonly PresentRow[];
 	readonly version: number;
 	readonly className?: string;
+};
+
+/**
+ * One loaded frame's changes by number (`url`: the address it loaded): how many were sent, the first ones all answered
+ * (`answered`), those answered out of order past them (`early`), and the values waiting, each for the changes sent
+ * before it came (`until`).
+ */
+type Flight = {
+	readonly url: string | undefined;
+	sent: number;
+	answered: number;
+	readonly early: Set<number>;
+	held: { readonly value: WidgetState; readonly until: number }[];
 };
 
 /** How long a frame gathers errors before it reports them: a widget failing in a loop sends one call a second. */
@@ -46,7 +77,7 @@ type Loaded = {
  * Version `version` of a widget in its sandboxed frame: nothing while its address is asked, its words where the address
  * was refused (never another version's frame under this version's label).
  */
-export function FramedWidget({ workspace, widget, read, version, className }: FramedWidgetProps) {
+export function FramedWidget({ workspace, widget, read, state, present, version, className }: FramedWidgetProps) {
 	const { t } = useMessages(messages);
 	const frame = useRef<HTMLIFrameElement>(null);
 	const [loaded, setLoaded] = useState<Loaded>();
@@ -74,7 +105,7 @@ export function FramedWidget({ workspace, widget, read, version, className }: Fr
 	const url = answer?.kind === "url" ? answer.url : undefined;
 	// Whether the bridge of the frame loaded now listens: asks wait for it.
 	const [listening, setListening] = useState<string>();
-	const answered = useOpenFrame({
+	const opened = useOpenFrame({
 		workspace,
 		widget,
 		version,
@@ -82,12 +113,15 @@ export function FramedWidget({ workspace, widget, read, version, className }: Fr
 		element: frame,
 		listening: url !== undefined && listening === url,
 	});
-	// A send goes to the widget; the bridge that sent it hears whether it was delivered, and no other: a frame loaded
-	// since (another version, a reload) gets no reply to a send it never made.
+	const { answered } = opened;
+	/** Posts to the bridge of window `from` and no other: a frame loaded since gets no reply to what it never asked. */
+	const replyTo = (from: MessageEventSource) => (message: ViewMessage) => {
+		if (frame.current?.contentWindow === from) frame.current.contentWindow.postMessage(message, "*");
+	};
+	// A send goes to the widget; the bridge that sent it hears whether it was delivered (another version or a reload
+	// since hears nothing).
 	const deliver = useEffectEvent((id: string, json: string, from: MessageEventSource) => {
-		const reply = (message: ViewMessage) => {
-			if (frame.current?.contentWindow === from) frame.current.contentWindow.postMessage(message, "*");
-		};
+		const reply = replyTo(from);
 		if (!withinSend(json)) {
 			reply({ channel: BRIDGE_CHANNEL, kind: "sent", id, ok: false, error: "html-widgets: the value is too long" });
 			return;
@@ -98,6 +132,81 @@ export function FramedWidget({ workspace, widget, read, version, className }: Fr
 					? { channel: BRIDGE_CHANNEL, kind: "sent", id, ok: true }
 					: { channel: BRIDGE_CHANNEL, kind: "sent", id, ok: false, error: done.error },
 			);
+		});
+	});
+	// `pi.state`'s module into the frame whose bridge listens, once (it came with this plugin's bundle, cached), then the
+	// state: once it listens, and at every change.
+	const ready = url !== undefined && listening === url;
+	useEffect(() => {
+		if (!ready) return;
+		const module: ViewMessage = { channel: BRIDGE_CHANNEL, kind: "state-module", code: STATE_SCRIPT };
+		frame.current?.contentWindow?.postMessage(module, "*");
+	}, [ready]);
+	// The loaded frame's changes (a frame loaded since starts anew, never waiting for its predecessor's answers).
+	const flights = useRef<Flight>(undefined);
+	const flightOf = useEffectEvent((): Flight => {
+		const kept = flights.current;
+		if (kept !== undefined && kept.url === url) return kept;
+		const fresh: Flight = { url, sent: 0, answered: 0, early: new Set(), held: [] };
+		flights.current = fresh;
+		return fresh;
+	});
+	const postState = useEffectEvent((value: WidgetState) => {
+		const message: ViewMessage = { channel: BRIDGE_CHANNEL, kind: "state", ...value };
+		frame.current?.contentWindow?.postMessage(message, "*");
+	});
+	useEffect(() => {
+		if (!ready) return;
+		const now = flightOf();
+		// Of the values waiting for the same changes only the newest can go: it takes the place of the one before.
+		const last = now.held.at(-1);
+		if (now.answered < now.sent && last?.until === now.sent)
+			now.held[now.held.length - 1] = { value: state, until: last.until };
+		else if (now.answered < now.sent) now.held.push({ value: state, until: now.sent });
+		else {
+			now.held = [];
+			postState(state);
+		}
+	}, [ready, state]);
+	// Who has it open, this frame marked, into the frame whose bridge listens: once it does, and at every change.
+	const own = opened.frame;
+	useEffect(() => {
+		if (!ready) return;
+		const people = present.map(
+			({ frame: id, by, name, since, visible, value }): PresentPerson => ({
+				frame: id,
+				name,
+				person: by.kind === "person" ? by.person : undefined,
+				me: id === own,
+				since,
+				visible,
+				value,
+			}),
+		);
+		const message: ViewMessage = { channel: BRIDGE_CHANNEL, kind: "presence", people };
+		frame.current?.contentWindow?.postMessage(message, "*");
+	}, [ready, present, own]);
+	const presentValue = useEffectEvent((json: string) => opened.present(json));
+	// A change of the frame's goes to the widget; the bridge that made it hears the revision that holds it, or why not,
+	// then the latest value if one waited for the answer.
+	const change = useEffectEvent((id: string, ops: unknown[], from: MessageEventSource) => {
+		const reply = replyTo(from);
+		const now = flightOf();
+		const number = ++now.sent;
+		void run((ctx) => read.changeState({ ops }, ctx)).then((done) => {
+			reply(
+				done.kind === "done"
+					? { channel: BRIDGE_CHANNEL, kind: "changed", id, ok: true, revision: done.value.revision }
+					: { channel: BRIDGE_CHANNEL, kind: "changed", id, ok: false, error: done.error },
+			);
+			now.early.add(number);
+			while (now.early.delete(now.answered + 1)) now.answered += 1;
+			// The newest value whose changes were all answered goes; the older ones it replaces with it.
+			const released = now.held.findLastIndex(({ until }) => until <= now.answered);
+			if (released < 0 || flights.current !== now) return;
+			const { value } = now.held[released]!;
+			now.held.splice(0, released + 1);
+			postState(value);
 		});
 	});
 	// The bridge: messages from this frame's window only, reported for the version it loaded.
@@ -129,6 +238,12 @@ export function FramedWidget({ workspace, widget, read, version, className }: Fr
 					return;
 				case "send":
 					deliver(message.id, message.json, event.source);
+					return;
+				case "change":
+					change(message.id, message.ops, event.source);
+					return;
+				case "presence-set":
+					presentValue(message.json);
 					return;
 				case "error":
 					if (sent.has(message.report.text) || sent.size >= ERRORS_MAX) return;

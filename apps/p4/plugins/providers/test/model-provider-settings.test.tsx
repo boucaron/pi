@@ -1,13 +1,12 @@
 // A model provider's Settings face: its own sign-in, its models' count following its models list, why they can't be
-// listed while so, and a Sign in again whose finished attempt `signInAgain` refuses says why inside its sheet, which
-// stays open; when its models were refreshed and Refresh, with Manage, for a provider with a live catalog (none for one
+// listed while so, and a Sign in again in place whose finished attempt `signInAgain` refuses says why under it; when its models were refreshed and Refresh, with Manage, for a provider with a live catalog (none for one
 // without), a refused Refresh saying why; its prompt cache settings, pi-ai's tiers named with the lifetimes the
 // provider's models give them (`ModelProviderPromptCache`), changed at once with Manage, unchangeable without, and
 // none while its models have no prompt cache tiers, whatever its kind.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
-import { allow, constant, BACKGROUND_CONTEXT as context, Pi, PluginError } from "@earendil-works/p4/v1";
+import { allow, type Context, constant, BACKGROUND_CONTEXT as context, Pi, PluginError } from "@earendil-works/p4/v1";
 import type { AttemptId } from "@earendil-works/p4/v1/auth";
 import { ids } from "@earendil-works/p4/v1/testing";
 import {
@@ -28,12 +27,38 @@ import {
 	type ModelProviderInfo,
 	ModelProviderPromptCache,
 	type ModelsRefreshedAt,
+	NO_CONFIG,
 	type PromptCache,
 	type PromptCacheTier,
 } from "../contract.ts";
 import { messages } from "../messages.ts";
 import { ModelRows } from "../model-rows.ts";
 import { own } from "./own-ids.ts";
+
+/** A stand-in's configuration members (a built-in kind's Configure and Sign in): none set, each call answered as told. */
+function configStandIn(answer: (method: string, args: unknown, context: Context) => Promise<never>) {
+	return {
+		problem: constant(null),
+		config: () => constant(NO_CONFIG_VIEW),
+		model: (args: unknown, ctx: Context) => answer("model", args, ctx),
+		setConnection: (args: unknown, ctx: Context) => answer("setConnection", args, ctx),
+		setHeader: (args: unknown, ctx: Context) => answer("setHeader", args, ctx),
+		setModel: (args: unknown, ctx: Context) => answer("setModel", args, ctx),
+		setOverride: (args: unknown, ctx: Context) => answer("setOverride", args, ctx),
+		replaceConfig: (args: unknown, ctx: Context) => answer("replaceConfig", args, ctx),
+		signInAt: (args: unknown, ctx: Context) => answer("signInAt", args, ctx),
+	};
+}
+
+/** No configuration, as Configure shows it. */
+const NO_CONFIG_VIEW = {
+	connection: {},
+	headers: [],
+	models: [],
+	modelOverrides: {},
+	problems: [],
+	revision: NO_CONFIG,
+};
 
 const pi = ids.workspace("pi");
 
@@ -72,11 +97,11 @@ function Provider({ thing }: { readonly thing: typeof personal }) {
 	);
 }
 
-/** The sign-in form's stand-in: a press that hands a finished attempt on (the form is the auth plugin's). */
-function FinishedSignIn({ onDone }: SignInFormProps) {
+/** The sign-in form's stand-in: its press's words, and a press that hands a finished attempt on (the form is Auth's). */
+function FinishedSignIn({ label, onDone }: SignInFormProps) {
 	return (
 		<button data-finished-sign-in="" onClick={() => onDone("attempt-1" as AttemptId)} type="button">
-			Finish
+			{label} (Finish)
 		</button>
 	);
 }
@@ -129,6 +154,7 @@ describe("a Radius model provider", () => {
 						refreshModels: (args, ctx) => answer("refreshModels", args, ctx),
 						promptCache: constant(DEFAULT_PROMPT_CACHE),
 						setPromptCache: (args, ctx) => answer("setPromptCache", args, ctx),
+						...configStandIn(answer),
 					})),
 				],
 			},
@@ -141,7 +167,7 @@ describe("a Radius model provider", () => {
 	it("keeps a provider's own sign-in", async () => {
 		page.render(<Provider thing={personal} />);
 		await page.screen.findByText("Signed in · subscription");
-		await page.screen.findByText("Sign in again");
+		await page.screen.findByText("Sign in again (Finish)");
 		await page.screen.findByText("Models");
 		assert.deepEqual(page.errors, []);
 	});
@@ -169,106 +195,22 @@ describe("a Radius model provider", () => {
 
 	it("shows no refresh time and no Refresh for models without a live catalog", async () => {
 		page.render(<Provider thing={personal} />);
-		await page.screen.findByText("Sign in again");
+		await page.screen.findByText("Sign in again (Finish)");
 		assert.ok(page.screen.queryByText("Models last refreshed") === null, "no refresh time");
 		assert.ok(page.screen.queryByText("Refresh") === null, "no Refresh");
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("says a refused Sign in again inside its sheet, which stays open", async () => {
+	it("says a refused Sign in again in place, under its form, no sheet", async () => {
 		page.render(<Provider thing={personal} />);
-		await page.user.click(await page.screen.findByText("Sign in again"));
-		await page.user.click(await page.screen.findByRole("button", { name: "Finish" }));
-		const sheetError = () =>
-			document
-				.querySelector("[data-finished-sign-in]")
-				?.closest("[role='dialog']")
-				?.querySelector("[data-error-line]")?.textContent;
-		await waitFor(() => assert.ok((sheetError() ?? "") !== "", "the refusal shows in the sheet"));
-		assert.ok(document.querySelector("[data-finished-sign-in]") !== null, "the sheet stays open");
+		await page.user.click(await page.screen.findByRole("button", { name: "Sign in again (Finish)" }));
+		const refusal = () =>
+			document.querySelector("[data-providers-sign-in-again] [data-error-line]")?.textContent ?? "";
+		await waitFor(() => assert.ok(refusal() !== "", "the refusal shows under the form"));
+		assert.ok(document.querySelector("[role='dialog']") === null, "no sheet");
 		assert.deepEqual(
 			page.log.calls.map(({ method }) => method),
 			["signInAgain"],
-		);
-		assert.deepEqual(page.errors, []);
-	});
-});
-
-// The browser's `sign-in-form.test.ts` made the login from the login import's hand-over on the real server; what the
-// Status part says of it is the part's alone (ERNDL-1768).
-describe("a login following an environment variable", () => {
-	const Anthropic = builtInKindOf("anthropic")!;
-	const env = ids.thing("env", Anthropic);
-	let page: PageStandIns;
-	/** The login's source: the variable it follows, and whether the server follows it now. */
-	const source = standInValue<{ readonly kind: "env"; readonly variable: string; readonly followed: boolean }>({
-		kind: "env",
-		variable: "ANTHROPIC_API_KEY",
-		followed: true,
-	});
-
-	const models = standInRows("anthropic-models", ModelRows, []);
-
-	beforeEach(async () => {
-		source.set({ kind: "env", variable: "ANTHROPIC_API_KEY", followed: true });
-		page = await pageStandIns(
-			{
-				tree: {
-					workspace: pi,
-					kind: Pi.name,
-					name: "Root",
-					things: [{ thing: env, kind: Anthropic.name, name: "Anthropic", ticks: ["manage", "read"] }],
-				},
-				builtIns: ["things", "mentions", "transcript", "preferences", "providers"],
-				components: [componentOf(SignInForm, FinishedSignIn)],
-				serve: [
-					models,
-					tiersOf(NO_TIERS),
-					standIn(Anthropic, ({ self, answer }) => ({
-						info: constant({
-							providerType: own.providerType("anthropic"),
-							providerName: "Anthropic",
-							method: "api_key",
-							status: "signedIn",
-							catalog: { kind: "listed" },
-						}),
-						models: models.list(self, "models").value,
-						source: source.watch(self),
-						modelsRefreshedAt: constant(NOT_YET),
-						authorize: (args, ctx) => answer("authorize", args, ctx),
-						signInAgain: (args, ctx) => answer("signInAgain", args, ctx),
-						refreshModels: (args, ctx) => answer("refreshModels", args, ctx),
-						promptCache: constant(DEFAULT_PROMPT_CACHE),
-						setPromptCache: (args, ctx) => answer("setPromptCache", args, ctx),
-					})),
-				],
-			},
-			context,
-		);
-	});
-
-	afterEach(() => page.close(context));
-
-	/** The Status part's words, once they say `words`. */
-	const status = (words: RegExp) =>
-		waitFor(() => assert.match(document.querySelector("[data-providers-status]")?.textContent ?? "", words));
-
-	it("says so in its status, by the variable's name", async () => {
-		page.render(<ThingPart part="Status" thing={env} workspace={pi} />);
-		await status(/Signed in · From environment variable ANTHROPIC_API_KEY$/);
-		assert.deepEqual(page.errors, []);
-	});
-
-	it("says changes aren't picked up while the variable isn't followed", async () => {
-		page.render(<ThingPart part="Status" thing={env} workspace={pi} />);
-		await status(/ANTHROPIC_API_KEY$/);
-		source.set({ kind: "env", variable: "ANTHROPIC_API_KEY", followed: false });
-		await waitFor(() =>
-			assert.ok(document.querySelector('[data-providers-followed="false"]') !== null, "not followed shown"),
-		);
-		assert.equal(
-			document.querySelector("[data-providers-status]")?.textContent,
-			"Signed in · From environment variable ANTHROPIC_API_KEY · changes aren't picked up until Pi restarts",
 		);
 		assert.deepEqual(page.errors, []);
 	});
@@ -314,6 +256,7 @@ describe("a provider with a live catalog", () => {
 						refreshModels: (args, ctx) => answer("refreshModels", args, ctx),
 						promptCache: constant(DEFAULT_PROMPT_CACHE),
 						setPromptCache: (args, ctx) => answer("setPromptCache", args, ctx),
+						...configStandIn(answer),
 					})),
 				],
 				answers: ({ method }) => {
@@ -418,6 +361,7 @@ describe("a provider's prompt cache settings", () => {
 						signInAgain: (args, ctx) => answer("signInAgain", args, ctx),
 						refreshModels: (args, ctx) => answer("refreshModels", args, ctx),
 						setPromptCache: (args, ctx) => answer("setPromptCache", args, ctx),
+						...configStandIn(answer),
 					})),
 				],
 				answers: ({ method, args }) => {

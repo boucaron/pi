@@ -9,6 +9,7 @@
 import { Button, ButtonLink, Switch, Text } from "@earendil-works/elanor-react";
 import {
 	type Context,
+	type KeptFrom,
 	type ManagedRow,
 	mayMake,
 	type PathRow,
@@ -33,24 +34,24 @@ import {
 	useLinks,
 	useLocate,
 	useMessages,
+	useMessageText,
 	useNames,
 	useRegistry,
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { type ThingFaceShown, ThingPages, useThingFaces } from "@earendil-works/p4/v1/web/kit";
-import { type RefObject, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { SettingsNavigation, ThingTitleScope, useThingTitleScope } from "./contract.web.ts";
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { useFixedLine } from "./thing-row-sheet.tsx";
+import { blockedLine, keptLine, type RowBlock, useFixedLine } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { Name } from "./thing-title.tsx";
-import { useRenameStart } from "./title-scope.ts";
+import { ThingTitleScope, useRenameStart, useThingTitleScope } from "./title-scope.ts";
 
 /** Thing `thing` as seen from `workspace`, its Manage rows those `manage` names (see the file's head). */
 export function ThingSettings({
@@ -104,7 +105,6 @@ function FaceRows({
 	readonly titled: "host" | undefined;
 	readonly manage: readonly SettingsManage[];
 }) {
-	const navigation = useContext(SettingsNavigation);
 	const pages = useRegistry(ThingPages);
 	const faces = useThingFaces();
 	const root = useRef<HTMLDivElement>(null);
@@ -122,11 +122,9 @@ function FaceRows({
 			ref={root}
 		>
 			{/* The way up, named from the face's path: nothing to wait for. */}
-			{navigation === "parent" ? (
-				<div className={styles.part}>
-					<SettingsUp to={path.at(-1)} />
-				</div>
-			) : null}
+			<div className={styles.part}>
+				<SettingsUp to={path.at(-1)} />
+			</div>
 			{titled === "host" ? (
 				row.letIn ? (
 					<Status awaits={page?.status !== undefined} row={row} workspace={workspace} />
@@ -135,6 +133,8 @@ function FaceRows({
 				<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
 			)}
 			{here && row.fixed ? <FixedLine workspace={workspace} /> : null}
+			{here && row.kept !== null ? <KeptLine kept={row.kept} /> : null}
+			{row.blocked === null ? null : <BlockedLine block={row.blocked} />}
 			{here ? null : <FromLine path={path} row={row} workspace={workspace} />}
 			{row.letIn ? (
 				<div className={styles.part} data-things-awaits={page?.settings === undefined ? undefined : ""}>
@@ -146,7 +146,7 @@ function FaceRows({
 			{here && !row.fixed ? <Manage face={face} manage={manage} row={row} workspace={workspace} /> : null}
 		</div>
 	);
-	// Its own head and its Rename row meet in its own scope; a host's title in the host's.
+	// Its own head and its Rename row meet in its own scope; titled by its host (a pane), no scope and no Rename row.
 	return titled === "host" ? rows : <ThingTitleScope.Provider value={scope}>{rows}</ThingTitleScope.Provider>;
 }
 
@@ -366,7 +366,8 @@ function EditWhereItLives({ from, thing }: { readonly from: WorkspaceId; readonl
  * Manage, for a thing living here and not fixed: Rename (let in, Rename, while a renamable title of the thing shows in
  * the scope around the face: it starts that title's edit), then each row where the host offers it (`manage`) and the
  * kind's `face` allows it: Opens with (two views or more, let in; given by Rename), Move… (let in, Move), Delete (Move:
- * removing is deleting, behind a confirm); nothing, no heading either, where no row shows.
+ * removing is deleting, behind a confirm), neither for a kept thing (its line says to edit its file); nothing, no
+ * heading either, where no row shows.
  */
 function Manage({
 	workspace,
@@ -393,7 +394,7 @@ function Manage({
 	const name = names.thing(row.kind, row.name);
 	const startRename = useRenameStart();
 	const offers = (item: "move" | "delete") =>
-		move !== undefined && face.manage.includes(item) && manage.includes(item);
+		move !== undefined && row.kept === null && face.manage.includes(item) && manage.includes(item);
 	const renames = row.letIn && rename !== undefined && startRename !== undefined;
 	const opens = row.letIn && manage.includes("opensWith") && choices.length > 0;
 	const moves = row.letIn && offers("move");
@@ -470,6 +471,29 @@ function FixedLine({ workspace }: { readonly workspace: WorkspaceId }) {
 	return (
 		<RowNote data={{ "data-things-fixed-line": fixed.kind }} Icon={LockIcon}>
 			{fixed.line}
+		</RowNote>
+	);
+}
+
+/**
+ * Why a kept thing has no Move or Delete (target §8, "Kept things"): one line under the head saying where it is set, by
+ * its layer, and to edit the file.
+ */
+function KeptLine({ kept }: { readonly kept: KeptFrom }) {
+	const text = useMessageText();
+	return (
+		<RowNote data={{ "data-things-kept-line": kept.layer }} Icon={LockIcon}>
+			{text(keptLine(kept))}
+		</RowNote>
+	);
+}
+
+/** Why device policy holds the thing back (`blockedLine`): a manager reaching it can only delete it. */
+function BlockedLine({ block }: { readonly block: RowBlock }) {
+	const text = useMessageText();
+	return (
+		<RowNote data={{ "data-things-blocked-line": block.reason }} Icon={LockIcon}>
+			{text(blockedLine(block))}
 		</RowNote>
 	);
 }

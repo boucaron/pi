@@ -3,8 +3,9 @@
 // owner, each session with its agent thing (`test/agent-stand-in.ts`); the page's root the chrome's (`PageRoot`), with
 // the chrome's, the coding plugin's, the things', the layout's and the preferences' real page facets (the mentions
 // plugin's for its registry), at an address; `ThingPlace` answering where each thing of the tree lives; who is here in
-// a session and the owner's plugins served quiet (no one, nothing changed), so no hold of the frame waits unbound. The
-// coding plugin's tests and those of plugins drawn in its frame (the subagents') use it.
+// a session and the owner's plugins served quiet (no one, nothing changed), so no hold of the frame waits unbound; a
+// pick from the session area's "+" menu (`addView`). The coding plugin's tests and those of plugins drawn in its frame
+// (the subagents') use it.
 
 import {
 	allow,
@@ -23,13 +24,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { CodingApp, Project } from "@earendil-works/p4/v1/coding";
-import {
-	ControlPlugins,
-	FailingOrder,
-	ListedPluginOrder,
-	type PluginsStatus,
-	ProblemOrder,
-} from "@earendil-works/p4/v1/control";
+import type { PluginsStatus } from "@earendil-works/p4/v1/control";
 import { ListedProvider, type ProviderId, SessionModels } from "@earendil-works/p4/v1/providers";
 import { SessionPresence, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { ids, type Viewport } from "@earendil-works/p4/v1/testing";
@@ -48,8 +43,10 @@ import { componentOf, useRegistry } from "@earendil-works/p4/v1/web";
 import { type ComponentEntry, PageRoot } from "@earendil-works/p4/v1/web/kit";
 import { SubagentsBar } from "@earendil-works/p4/v1/web/subagents";
 import { SessionComposer, Transcript } from "@earendil-works/p4/v1/web/transcript";
+import { waitFor } from "@testing-library/dom";
 import { type AgentsStandIn, agentRow, agentsStandIn } from "./agent-stand-in.ts";
 import type { ConversationStandIn } from "./conversation-stand-in.ts";
+import { ownerPluginsStandIn } from "./owner-plugins-stand-in.ts";
 import { pathTo } from "./page-tools.ts";
 
 export const PI = ids.workspace("pi");
@@ -152,39 +149,17 @@ function thingPlaces(tree: StandInPlace): StandIn {
 
 /**
  * What the coding app's frame holds of other plugins' servers, served quiet, so a hold never waits unbound (reported
- * once a case outlasts five seconds): who is here in a session (no one), and the owner's plugins (`status`, by default
- * nothing changed; no plugins, problems or failures listed).
+ * once a case outlasts five seconds): who is here in a session (no one), and the owner's plugins
+ * (`ownerPluginsStandIn`: `status`, nothing listed).
  */
 function quiet(status: StandInValue<PluginsStatus>): readonly StandIn[] {
-	const plugins = standInRows("plugins", ListedPluginOrder, []);
-	const problems = standInRows("problems", ProblemOrder, []);
-	const failing = standInRows("failing", FailingOrder, []);
 	return [
-		plugins,
-		problems,
-		failing,
+		...ownerPluginsStandIn(status),
 		{
-			serve: (host, calls) => {
+			serve: (host) => {
 				host.serve(SessionPresence, () => ({ count: constant(0), first: constant([]) }), {
 					admit: () => constant(allow({})),
 				});
-				host.serve(
-					ControlPlugins,
-					(params, _principal, _admitted, self) => ({
-						status: status.watch(self),
-						plugins: plugins.list(self, "plugins").value,
-						problems: problems.list(self, "problems").value,
-						failing: failing.list(self, "failing").value,
-						marks: constant({ dirty: [], install: [], set: true, base: [] }),
-						lastApply: constant(null),
-						supervised: constant(false),
-						apply: (args, ctx) =>
-							calls.answer({ contract: ControlPlugins.name, params, method: "apply", args }, ctx),
-						restart: (args, ctx) =>
-							calls.answer({ contract: ControlPlugins.name, params, method: "restart", args }, ctx),
-					}),
-					{ admit: () => constant(allow({})) },
-				);
 			},
 		},
 	];
@@ -193,6 +168,24 @@ function quiet(status: StandInValue<PluginsStatus>): readonly StandIn[] {
 /** The address of `path` (Pi down to its workspace) in the coding app. */
 export function at(path: readonly (typeof PI | SessionId)[]): string {
 	return pathTo(path, `?app=${CodingApp}`);
+}
+
+/**
+ * Picks side entry `part` from a "+" menu of the session's area: the one `add` finds, by default the first (on a
+ * desktop the first group's, on a phone the strip's chip), once drawn.
+ */
+export async function addView(page: PageStandIns, part: string, add = "[data-coding-add]"): Promise<void> {
+	await page.user.click(await drawn(add));
+	await page.user.click(await drawn(`[data-coding-add-menu] [data-coding-add-item='${part}']`));
+}
+
+/** The first element `selector` finds, once drawn. */
+function drawn(selector: string): Promise<HTMLElement> {
+	return waitFor(() => {
+		const found = document.querySelector<HTMLElement>(selector);
+		if (found === null) throw new Error(`${selector} not drawn`);
+		return found;
+	});
 }
 
 /** The page's root, as the page draws it: the chrome's frame. */
@@ -223,7 +216,7 @@ export async function codingStandIns(
 		 * and of those `conversations` names (by default each with its main conversation alone).
 		 */
 		readonly agents?: AgentsStandIn;
-		/** More built-in plugins' real page facets (a thing kind's views: `["notes"]`). */
+		/** More built-in plugins' real page facets (a thing kind's views: `["markdown-documents"]`). */
 		readonly builtIns?: readonly string[];
 		/** What the owner's plugins say (`ControlPlugins.status`): by default nothing changed. */
 		readonly pluginsStatus?: StandInValue<PluginsStatus>;

@@ -30,6 +30,7 @@ import {
 	defineFacet,
 	type Host,
 	type JsonValue,
+	type KeptFrom,
 	type LinkRow,
 	type Makes,
 	type P4Principal,
@@ -40,6 +41,7 @@ import {
 	Session,
 	type SessionId,
 	type ShareRow,
+	type ThingId,
 	type ThingOrWorkspaceId,
 	type ViewId,
 	type WorkspaceId,
@@ -59,6 +61,7 @@ import { type PageEngines, pageEngines } from "../../../../web/engines.ts";
 import { pageFacet } from "../../../../web/page-facet.ts";
 import { WEB_MODULES } from "../../../../web/web-modules.ts";
 import { CodeTokenizerContext } from "../../web/code-colors.ts";
+import { PageCommandScope } from "../../web/command-scope.ts";
 import { heldStoreOf } from "../../web/held-store.ts";
 import type { HistoryWindow } from "../../web/page-history.ts";
 import { startHistoryOf } from "../../web/route.ts";
@@ -136,7 +139,7 @@ export type PageStandInsOptions = {
 	readonly answers?: StandInAnswers;
 	/** Stand-ins of other plugins' component tokens (`componentOf(SessionFrame, Fake)`). */
 	readonly components?: readonly ComponentEntry[];
-	/** The plugin's own page facets, by their plugin's name (its folder's: `{ name: "notes", facet: notesWeb }`). */
+	/** The plugin's own page facets, by their plugin's name (its folder's: `{ name: "markdown-documents", facet: documentsWeb }`). */
 	readonly facets?: readonly PluginFacet<P4Principal>[];
 	/** The built-in plugins whose real page facets load, by folder (`["layout"]`), built as a Pi builds them. */
 	readonly builtIns?: readonly string[];
@@ -175,6 +178,8 @@ export type StandInBehavior = {
 	/** What the person may make at a place (`make` granted while it offers anything), sorted as the server sorts it. */
 	setMakes(workspace: WorkspaceId, makes: Makes): void;
 	rename(row: ThingOrWorkspaceId, name: string): void;
+	/** Who keeps a thing from which config file (`null`: nobody), as a keeper's layer change does. */
+	setKept(thing: ThingId, kept: KeptFrom | null): void;
 	addChild(parent: WorkspaceId, place: StandInPlace): void;
 	removeChild(workspace: WorkspaceId): void;
 	setThings(workspace: WorkspaceId, things: readonly StandInThing[]): void;
@@ -535,8 +540,8 @@ const CONNECTED = { now: () => "connected" as const, follow: () => {} };
 const NO_ANSWERS: StandInAnswers = () => undefined;
 
 /**
- * `node` as the page's content: under React's StrictMode, `host`, its `engines` (Markdown's, the code colors') and the
- * page's holds (the chrome's frame's). StrictMode renders every component twice and replays each mount (its effects run,
+ * `node` as the page's content: under React's StrictMode, `host`, its `engines` (Markdown's, the code colors'), the
+ * page-level command scope (the page's entry's) and the page's holds (the chrome's frame's). StrictMode renders every component twice and replays each mount (its effects run,
  * clean up and run again), so a write during render, a side effect run twice and an effect that doesn't clean up show
  * in the case; the renders counted stay one per commit (`renders.ts`).
  */
@@ -550,7 +555,11 @@ function page(host: Host<P4Principal>, engines: PageEngines, node: ReactNode): R
 			createElement(
 				MarkdownEnginesProvider,
 				{ engines: engines.markdown },
-				createElement(CodeTokenizerContext, { value: engines.code }, createElement(Holds), node),
+				createElement(
+					CodeTokenizerContext,
+					{ value: engines.code },
+					createElement(PageCommandScope, null, createElement(Holds), node),
+				),
 			),
 		),
 	);
@@ -579,6 +588,7 @@ function behaviorOf(
 		setTicks: (row, ticks) => model.setTicks(row, ticks),
 		setMakes: (workspace, makes) => model.setMakes(workspace, makes),
 		rename: (row, name) => model.rename(row, name),
+		setKept: (thing, kept) => model.setKept(thing, kept),
 		addChild: (parent, place) => model.addChild(parent, place),
 		removeChild: (workspace) => model.removeChild(workspace),
 		setThings: (workspace, things) => model.setThings(workspace, things),

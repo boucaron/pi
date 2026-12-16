@@ -1,13 +1,16 @@
-// `pi.control.plugins` end to end (p4's real server, its built-in plugins a copy a case may edit, the
-// probe, the owner's client over `/chord`): what the owner sees from a cold boot (every plugin with its root, a
-// web-only one included, discovery's problems, no apply yet, the running hosts), a plugin file saved turning it
+// `pi.control.plugins` end to end (p4's real server with control, runner, harness and the probes, the owner's
+// client over `/chord`): what the owner sees from a cold boot (every plugin folder with its root and verdict, a
+// single-file one refused, a built-in titled by its manifest and its README read through the base's reader,
+// discovery's problems, no apply yet, the running hosts), a plugin file saved turning it
 // changed, a failing build recorded with Chord's located lines and kept failing and changed until a good apply, the
 // command's answer being the same record, a plugin failing at the server's start shown until an apply repairs it with
 // no restart, the record read again after a restart with the next number after it, a running worker's failures shown
 // until it exits; what fails now coming only from the running hosts (a fresh server and a session's next worker report
 // their own starts, a facet still broken stays failing across an unrelated apply, the last apply's record is history);
 // an apply that reloads the control plugin itself recorded and followed again by the owner's page; each host's reports
-// complete; a wrap's late reports of a session's older worker dropped, and a clean apply publishing no failures.
+// complete; a wrap's late reports of a session's older worker dropped, and a clean apply (the checkout's own plugins,
+// real sessions) finding nothing changed and publishing no failures.
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
 import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -34,15 +37,15 @@ import {
 import { ids, owner as machineOwner, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
 import { recording } from "../../../test/observer.ts";
 import { Probe } from "../../../test/plugins/probe/contract.ts";
-import { AGENTS_PROBE, letIn, PROBE, WITHOUT_SESSIONS } from "../../../test/support.ts";
+import { AGENTS_PROBE, letIn, onlyBuiltIns, PROBE, pageHtml } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
+import { warmWorkers } from "../../../test/worker-cache.ts";
 import { ControlPlugins } from "../contract.ts";
 import { failingPlugins, pluginState } from "../plugin-states.ts";
 
 /**
- * The guard of a case whose work is builds, CPU-bound: each case applies or restarts with builds, 3-7 s alone, up to
- * 86 s four at once at load 88, past 120 s in a gate run at load 130 (ERNDL-1516; ERNDL-1515 would cut the work). A
- * hang still fails it.
+ * Builds of the full checkout took 3-7 s alone and over 120 s under gate load. Only the clean apply still needs
+ * the full checkout; even the smaller servers build and roll out real plugins.
  */
 const BUILDS = { timeout: 600_000 };
 
@@ -56,21 +59,35 @@ afterEach(async () => {
 	running = undefined;
 });
 
-/** A server on a new data directory whose user root holds `files` from its start, its built-in plugins a copy. */
-async function serverWith(files: Readonly<Record<string, string>>) {
+/**
+ * A server on a new data directory whose user root holds `files` from its start; the built-in plugins of `edited` are
+ * copies (no tests) in place of the built-in ones, in `copies`, for the case to edit. Control contributes tools to
+ * the harness on the worker. Only plugins change: the bases need no recording.
+ */
+async function serverWith(files: Readonly<Record<string, string>>, edited: readonly string[] = []) {
 	const dataDir = await mkdtemp(join(tmpdir(), "p4-control-e2e-"));
-	const builtIn = join(dataDir, "builtin");
-	await cp(BUILT_IN, builtIn, { recursive: true, filter: (path) => basename(path) !== "test" });
+	const copies = join(dataDir, "copies");
+	for (const name of edited)
+		await cp(join(BUILT_IN, name), join(copies, name), {
+			recursive: true,
+			filter: (path) => basename(path) !== "test",
+		});
 	const userRoot = join(dataDir, "plugins");
 	for (const [path, text] of Object.entries(files)) {
 		await mkdir(join(userRoot, path, ".."), { recursive: true });
 		await writeFile(join(userRoot, path), text);
 	}
 	running = await testServer(
-		{ dataDir, builtIn, plugins: [PROBE, AGENTS_PROBE], leaveOut: WITHOUT_SESSIONS },
+		{
+			dataDir,
+			plugins: [PROBE, AGENTS_PROBE, ...edited.map((name) => join(copies, name))],
+			leaveOut: [...onlyBuiltIns("control", "runner", "harness"), ...edited],
+			bases: "installed",
+		},
 		context,
 	);
-	return { t: running, builtIn, userRoot: await realpath(userRoot) };
+	await warmWorkers((await running.host.registry(ServerRuntime, context)).value.cacheDir);
+	return { t: running, copies, userRoot: await realpath(userRoot) };
 }
 
 /**
@@ -163,17 +180,37 @@ describe("pi.control.plugins end to end", () => {
 				(list) => list.rows.some(({ plugin }) => plugin === "webonly"),
 				within("the plugins", context),
 			);
+			// A single file is no plugin folder: listed refused with why, though it still loads until loading checks it.
 			assert.deepEqual(
 				view.plugins.value.rows.find(({ plugin }) => plugin === "webonly"),
-				{ plugin: "webonly", root: userRoot, facets: ["web"], state: { kind: "loaded" } },
+				{
+					plugin: "webonly",
+					root: userRoot,
+					origin: "yours",
+					rootRequired: false,
+					manifest: null,
+					warnings: 0,
+					needs: 0,
+					state: { kind: "refused", reason: "a plugin needs a folder with plugin.json" },
+					switch: null,
+				},
 			);
-			assert.ok(view.plugins.value.rows.some(({ plugin }) => plugin === "control"));
+			const control = view.plugins.value.rows.find(({ plugin }) => plugin === "control");
+			assert.equal(control?.manifest?.title, "Plugins", "a built-in titled by its manifest");
+			assert.deepEqual(control?.switch, { kind: "required", why: { kind: "base" } });
+			// Its own files through the base's reader, at the folder its row names.
+			const key = { plugin: ids.pluginPath("control"), root: control!.root };
+			assert.equal(basename((await view.details(key, context)).folder), "control");
+			const readme = await view.file({ ...key, file: { kind: "readme" } }, context);
+			assert.ok(readme.kind === "text" && readme.text.startsWith("# Plugins\n"), "its README");
 			assert.ok(view.problems.value.rows.some(({ path }) => path === join(userRoot, "junk")));
 			assert.deepEqual(view.status.value, { kind: "none" });
 			const before = view.lastApply.value;
 			assert.equal(before, null, "no apply yet");
 			assert.ok(failuresOf(view).some(({ host, failed }) => host.kind === "server" && failed.length === 0));
 
+			// With installed bases, requesting the page starts the first web build. Edit a script the page runs.
+			await pageHtml(t.port);
 			await writeFile(join(userRoot, "broken.web.tsx"), "export const broken = ;\n");
 			await until(
 				view.marks,
@@ -586,9 +623,9 @@ export default defineFacet(() => {
 		"records an apply that reloads the control plugin itself, and the owner's page follows the new object",
 		BUILDS,
 		async () => {
-			const { t, builtIn } = await serverWith({});
+			const { t, copies } = await serverWith({}, ["control"]);
 			const view = await ownersView(t);
-			const file = join(builtIn, "control", "server.ts");
+			const file = join(copies, "control", "server.ts");
 			await writeFile(file, `${await readFile(file, "utf8")}\nexport const EDITED = 1;\n`);
 			await until(
 				view.marks,
@@ -678,6 +715,7 @@ describe("each host's reports are complete", () => {
 	it("lists every failed web build in each publication, also when nothing changed", BUILDS, async () => {
 		const { t, userRoot } = await serverWith({ "wb.web.tsx": WEB_OK });
 		const view = await ownersView(t);
+		await pageHtml(t.port);
 		await saveAndApply(view, userRoot, "wb.web.tsx", "export const broken = ;\n", ids.pluginPath("wb"));
 		assert.deepEqual(failedIn(view, "web", "web"), ["wb"]);
 		const { seq } = await view.apply({}, context);
@@ -765,8 +803,8 @@ export default defineFacet(() => {
 		async () => {
 			const { t } = await serverWith({});
 			const view = await ownersView(t);
-			// The page's entry comes once its first scripts are built, which the owner's view starts: before the window
-			// watched below (ERNDL-1412: it came in it, a host that came, published as it should be).
+			// The page's first build publishes a new host: finish it before observing the worker's replacement.
+			await pageHtml(t.port);
 			await failuresWhen(view, (failures) => failures.some(({ host }) => host.kind === "web"), "the page's entry");
 			const owner = await machineOwner(t, context);
 			await letIn(t.host, ids.session("s1"), owner, context);
@@ -813,21 +851,25 @@ export default defineFacet(() => {
 	);
 
 	it("publishes nothing for a clean apply with nothing edited", BUILDS, async () => {
-		const { t } = await serverWith({});
+		// The checkout's own plugins and real sessions: it edits nothing, so no copy (whose builds would find folders they
+		// import outside the roots and count them changed) and no plugin left out.
+		const t = await testServer({ plugins: [PROBE] }, context);
+		running = t;
+		const runtime = (await t.host.registry(ServerRuntime, context)).value;
+		await warmWorkers(runtime.cacheDir);
 		const view = await ownersView(t);
-		const owner = await machineOwner(t, context);
-		const client = await t.client(owner, context);
-		for (const session of [ids.session("s1"), ids.session("s2")]) {
-			await letIn(t.host, session, owner, context);
-			await client.get(Probe, { session }, context);
-		}
+		const start = (await t.host.registry(ServerCommands, context)).value.get("probe.start");
+		assert.ok(start !== undefined, "the probe's command");
+		// Two real sessions, each with its worker started and held.
+		await start.run(context);
+		await start.run(context);
+		assert.deepEqual(t.plugins.value.dirty, [], "nothing marked changed before the apply");
 		await t.apply(context);
 		await failuresWhen(
 			view,
 			(hosts) => hosts.length === 4 && hosts.every(({ failed }) => failed.length === 0),
 			"the four hosts",
 		);
-		const runtime = (await t.host.registry(ServerRuntime, context)).value;
 		const observer = recording<unknown>();
 		const attached = await runtime.plugins.failures(observer, context);
 		try {

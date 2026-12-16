@@ -8,9 +8,8 @@
 // change of the frame's own (its bar, a sheet).
 
 import { Settings, useHostedRoute } from "@earendil-works/p4/v1/web";
-import { PageCurrent, type PageShown, targetKey, usePageStep } from "@earendil-works/p4/v1/web/kit";
+import { NamedCommandScope, PageCurrent, type PageShown, targetKey, usePageStep } from "@earendil-works/p4/v1/web/kit";
 import { useMemo } from "react";
-import { SettingsNavigation } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { HostedShown } from "./hosted-view.tsx";
 import { NotAvailable, NoView } from "./not-available.tsx";
@@ -32,7 +31,6 @@ export function PageViewPart({ page, current }: { readonly page: PageShown; read
 function Drawn({ page, current }: { readonly page: PageShown; readonly current: boolean }) {
 	switch (page.kind) {
 		case "loading":
-		case "me":
 		case "unknown":
 		case "nothing":
 			return null;
@@ -59,7 +57,16 @@ function App({
 	const { component: View } = page.app;
 	const { focus, path, root } = page;
 	// The frame renders this at every change of its own (its bar, a sheet): the app renders again only for its props.
-	return useMemo(() => <View focus={focus} path={path} root={root} route={route} />, [View, focus, path, root, route]);
+	// The app is a command scope of its own, the main scope's default child, as a target's view is (`HostedShown`).
+	const name = `app ${page.app.id}`;
+	return useMemo(
+		() => (
+			<NamedCommandScope name={name}>
+				<View focus={focus} path={path} root={root} route={route} />
+			</NamedCommandScope>
+		),
+		[name, View, focus, path, root, route],
+	);
 }
 
 /** A target's content with no app, its changes at the target's address in its face. */
@@ -76,12 +83,10 @@ function Shown({
 		case "view":
 			return <HostedShown target={target} shown={content.shown} piece={content.piece} onPiece={onPiece} />;
 		case "settings":
-			// The chrome's title bar names the target along its Settings path: the face draws no head and no way up of
-			// its own. Keyed by the target, as a view is: a replaced Settings face's state never shows for the next one.
+			// The face names the target in its own head, with its way up: the title bar names no page. Keyed by the
+			// target, as a view is: a replaced Settings face's state never shows for the next one.
 			return target.kind === "thing" || target.kind === "workspace" ? (
-				<SettingsNavigation.Provider value="path">
-					<Settings key={targetKey(target)} target={target} titled="host" />
-				</SettingsNavigation.Provider>
+				<Settings key={targetKey(target)} target={target} />
 			) : null;
 		case "none":
 			return <NoView />;

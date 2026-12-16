@@ -26,6 +26,13 @@ export {
 export type { JsonObject } from "@earendil-works/pi-ai";
 // Durable's and pi-ai's roots whole, tied to the versions p4 pins.
 export * from "@earendil-works/pi-ai";
+// pi-ai's request code of each API a compatible endpoint speaks (and a built-in model provider's custom model on
+// another API than its provider's), each loaded at its first request.
+export { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy";
+export { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generative-ai.lazy";
+export { mistralConversationsApi } from "@earendil-works/pi-ai/api/mistral-conversations.lazy";
+export { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
+export { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy";
 export { CodemodeSandbox, type CodemodeSandboxBase, toCodemodeIdentifier } from "@earendil-works/pi-codemode";
 export * from "@earendil-works/pi-durable";
 // `namespacesOf`: the namespace of each tool an agent's extensions bring, what `api()` lists a tool under (the
@@ -38,9 +45,12 @@ export { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 export { createCodingTools, type ImageProcessor, imageLimits } from "@earendil-works/pi-durable/tools";
 // pi-env's client, for machine kinds' environments (This device through its daemon, remote machines: an SSH host's
 // connection, a Radius machine's relayed channel as a `Transport`) and programs started there with plain pipes
-// (`openProcess`); the daemons it starts are found by `piEnvDaemons` (exported below).
+// (`openProcess`) and HTTP requests sent from there (`connectionFetch`: `pi-env http` on its connection); the daemons
+// it starts are found by `piEnvDaemons` (exported below).
 export {
 	Connection,
+	type ConnectionFetch,
+	connectionFetch,
 	LocalExecutionEnv,
 	openProcess,
 	RemoteExecutionEnv,
@@ -54,12 +64,15 @@ export {
 // a server's one-line summary, a tool's input schema as a tool declares it, its result's schema, and its result as
 // model content. Its client over a program's pipes, for the stdio servers of `mcp.json` files the worker starts where
 // the agents work, with the errors a failed connect tells apart (all those the server's API has, so the mcp plugin's
-// problems read the same on both sides); and the check of an `mcpServers` entry.
+// problems read the same on both sides); its client over HTTP, for the servers of `mcp.json` files named by URL (their
+// requests through the machine's fetch, their tokens from the server, the error that asks for a sign-in); a server's
+// namespace as pi names it, which a server's key starts with; and the check of an `mcpServers` entry.
 export {
 	type CallToolResult,
 	createMcpResultSchema,
 	createMcpToolName,
 	isMcpServerOverride,
+	McpAuthRequiredError,
 	McpClient,
 	McpConnectionClosedError,
 	McpError,
@@ -68,13 +81,16 @@ export {
 	type McpPipe,
 	McpSessionExpiredError,
 	McpTimeoutError,
+	mcpNamespace,
 	mcpServerSummary,
 	normalizeMcpInputSchema,
 	PipeTransport,
 	STATELESS_PROTOCOL_VERSION,
+	StreamableHttpTransport,
 	toMcpModelContent,
 	validateMcpServerConfig,
 } from "@earendil-works/pi-mcp";
+export { type McpAuthProvider, McpOAuthAuthorizationRequiredError } from "@earendil-works/pi-mcp/oauth";
 export { type PiEnvDaemons, piEnvDaemons } from "../../daemons.ts";
 // The one placing of a typed folder by its machine's environment (the server's too: one mint), for a worker's make
 // whose input takes a placed folder (session defaults' location, through the agents' environment there).

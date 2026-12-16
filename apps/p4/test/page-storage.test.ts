@@ -68,16 +68,18 @@ async function page(
 				draw = options.render;
 			},
 		},
-		"@earendil-works/chord/react": { HostProvider: "HostProvider" },
+		"@earendil-works/chord/react": { HostProvider: "HostProvider", useHost: () => ({}) },
 		"../api/v1/web/route.ts": { startPageHistory: () => {} },
 		"@earendil-works/elanor-react": { CSPProvider: "CSPProvider" },
 		"@earendil-works/elanor-markdown/react": { MarkdownEnginesProvider: "MarkdownEnginesProvider" },
 		"./engines.ts": { pageEngines: () => ({}) },
 		"../api/v1/web/code-colors.ts": { CodeTokenizerContext: "CodeTokenizerContext" },
 		"./page-facet.ts": { pageFacet: () => ({}) },
+		"./page-plugins.ts": { pagePluginReports: () => ({ failed: () => {}, started: () => {} }) },
 		"./web-modules.ts": { WEB_MODULES: {} },
 		"./signed-out.tsx": { SignedOut: "SignedOut" },
 		"./too-old.tsx": { TooOld: "TooOld" },
+		"./no-root.tsx": { NoRoot: "NoRoot" },
 		"react/jsx-runtime": { jsx: element, jsxs: element },
 		"react-dom/client": {
 			createRoot: () => {
@@ -294,7 +296,9 @@ async function signIns(page: OpenedPage): Promise<readonly SignInId[]> {
 	);
 }
 
-/** Revokes Anna's sign-in `signIn` as server code does (`/me` on another device alike): its links close. */
+/**
+ * Revokes Anna's sign-in `signIn` as server code does (her own modal route on another device alike): its links close.
+ */
 function revoke(page: OpenedPage, signIn: SignInId): Promise<boolean> {
 	return page.server.host.root(
 		async (ctx) => (await ctx.get(SignIns, {})).revoke({ person: ids.person("anna"), signIn }, ctx),

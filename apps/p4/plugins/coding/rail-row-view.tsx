@@ -1,12 +1,11 @@
 // The coding app's default `RailRowView` (target §20, "The rail"): one line over the rail's model.
-// A present place's row holds its own `Workspace` while it shows (its "+" and the app it opens in). The model's
+// A present place's row holds its own `Workspace` while it shows (the app it opens in). The model's
 // derived values go to a memoized line, so a model computed again for another row's change renders this row's line
-// only for its own.
+// only for its own. A row's link dragged carries the row's mention (`RailModel.mentionOf`), where it has one.
 import { IconButton, SideNavigation, Tooltip } from "@earendil-works/elanor-react";
-import type { MessageData, WorkspaceId } from "@earendil-works/p4/v1";
+import type { MessageData } from "@earendil-works/p4/v1";
+import type { MentionPart } from "@earendil-works/p4/v1/mentions";
 import {
-	AddIcon,
-	AddThing,
 	ExpandLessIcon,
 	ExpandMoreIcon,
 	LockIcon,
@@ -14,13 +13,13 @@ import {
 	useMessageText,
 	useNarrowViewport,
 } from "@earendil-works/p4/v1/web";
-import { type ComponentType, memo, useMemo, useState } from "react";
+import { dragMentions } from "@earendil-works/p4/v1/web/mentions";
+import { type ComponentType, type DragEvent, memo, useMemo } from "react";
 import type { RailRow } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./rail.module.css";
 import { RowActions } from "./rail-menu.tsx";
 import type { RailMenus, RailModel, RowLook } from "./rail-model.ts";
-import { useNewSession } from "./start.tsx";
 
 /** One rail row over `model` (see the file's head). */
 export function RailRowViewImpl({ row, model }: { readonly row: RailRow; readonly model: RailModel }) {
@@ -41,11 +40,7 @@ export function RailRowViewImpl({ row, model }: { readonly row: RailRow; readonl
 			// The look's parts, not the look object (new per call): the line stays memoized.
 			kindIcon={look.icon.kind === "kind" ? look.icon.component : undefined}
 			menus={model.menus}
-			// A place row's "+" waits for its own facts: its room kept meanwhile, so nothing after it moves when it comes
-			// (refused or failed: no "+").
-			newIn={
-				model.holdsOwn(row) && answer.kind === "loading" ? "pending" : model.newIn(row, own) ? "offered" : "none"
-			}
+			mention={model.mentionOf(row)}
 			open={row.kind === "workspace" && opening !== "folded"}
 			row={row}
 			rowIcon={look.icon.kind === "row" ? look.icon.component : undefined}
@@ -67,12 +62,13 @@ const RowLine = memo(function RowLine({
 	folds,
 	open,
 	selected,
-	newIn,
 	toggle,
 	menus,
+	mention,
 }: {
 	readonly row: RailRow;
 	readonly href: string;
+	readonly mention: MentionPart | undefined;
 	readonly rowIcon: ComponentType<{ readonly row: RailRow }> | undefined;
 	readonly kindIcon: ComponentType | undefined;
 	readonly Line: RowLook["line"];
@@ -81,15 +77,12 @@ const RowLine = memo(function RowLine({
 	readonly folds: boolean;
 	readonly open: boolean;
 	readonly selected: boolean;
-	/** "+": offered, not (`none`), or its row's facts not in yet (`pending`: its room kept, the button hidden). */
-	readonly newIn: "offered" | "none" | "pending";
 	readonly toggle: RailModel["toggle"];
 	readonly menus: RailMenus;
 }) {
 	const { t } = useMessages(messages);
 	const text = useMessageText();
 	const narrow = useNarrowViewport();
-	const [adding, setAdding] = useState(false);
 	// The row's icon as a component of its own, for its menu's sheet: one per row and look.
 	const SheetIcon = useMemo(
 		() =>
@@ -107,71 +100,52 @@ const RowLine = memo(function RowLine({
 	const marker = row.kind === "workspace" ? { "data-coding-row": row.workspace } : { "data-coding-thing": row.thing };
 	const opensIn = AppIcon === undefined || appTitle === undefined ? undefined : t("opensIn", text(appTitle));
 	return (
-		<>
-			<RowActions Icon={SheetIcon} menus={menus} name={row.name} narrow={narrow} row={row}>
-				<SideNavigation.Link
-					active={selected}
-					className={row.kind === "thing" && row.from !== null ? styles.fromAbove : styles.link}
-					href={href}
-					iconStart={<RowIcon kindIcon={kindIcon} row={row} rowIcon={rowIcon} />}
-					// The mark's span is hidden from assistive technology: the link says where it opens.
-					aria-description={opensIn}
-					iconEnd={
-						AppIcon === undefined || opensIn === undefined ? undefined : (
-							<RowMark data={{ "data-coding-opens-in": "" }} Icon={AppIcon} label={opensIn} />
-						)
-					}
-					{...marker}
-				>
-					<span className={styles.name} data-coding-row-name="">
-						{row.name}
-					</span>
-				</SideNavigation.Link>
-				{row.kind === "thing" && row.fixed ? (
-					<RowMark data={{ "data-coding-fixed": "" }} Icon={LockIcon} label={t("fixed")} />
-				) : null}
-				{folds && row.kind === "workspace" ? (
-					<RowFold
-						data={{ "data-coding-fold": row.workspace }}
-						name={row.name}
-						narrow={narrow}
-						onToggle={(next) => toggle(row.workspace, next)}
-						open={open}
-					/>
-				) : null}
-				<span className={styles.fill} />
-				{Line === undefined ? null : <Line row={row} />}
-				{newIn !== "none" && row.kind === "workspace" ? (
-					<IconButton
-						aria-hidden={newIn === "pending" ? true : undefined}
-						aria-label={t("newInPlace", row.name)}
-						className={`${narrow ? styles.touch : ""}${newIn === "pending" ? ` ${styles.pending}` : ""}`}
-						data-coding-row-new={newIn === "offered" ? row.workspace : undefined}
-						density="compact"
-						disabled={newIn === "pending"}
-						hierarchy="tertiary"
-						onClick={() => setAdding(true)}
-						tabIndex={newIn === "pending" ? -1 : undefined}
-					>
-						<AddIcon />
-					</IconButton>
-				) : null}
-			</RowActions>
-			{/* The sheet sits beside the row, not in it: its events never reach the row's menu triggers. */}
-			{adding && row.kind === "workspace" ? (
-				<AddAt onDone={() => setAdding(false)} workspace={row.workspace} />
+		<RowActions Icon={SheetIcon} menus={menus} name={row.name} narrow={narrow} row={row}>
+			<SideNavigation.Link
+				active={selected}
+				className={row.kind === "thing" && row.from !== null ? styles.fromAbove : styles.link}
+				href={href}
+				onDragStart={mention === undefined ? undefined : (event) => dragRow(event, row, mention, href)}
+				iconStart={<RowIcon kindIcon={kindIcon} row={row} rowIcon={rowIcon} />}
+				// The mark's span is hidden from assistive technology: the link says where it opens.
+				aria-description={opensIn}
+				iconEnd={
+					AppIcon === undefined || opensIn === undefined ? undefined : (
+						<RowMark data={{ "data-coding-opens-in": "" }} Icon={AppIcon} label={opensIn} />
+					)
+				}
+				{...marker}
+			>
+				<span className={styles.name} data-coding-row-name="">
+					{row.name}
+				</span>
+			</SideNavigation.Link>
+			{row.kind === "thing" && row.fixed ? (
+				<RowMark data={{ "data-coding-fixed": "" }} Icon={LockIcon} label={t("fixed")} />
 			) : null}
-		</>
+			{folds && row.kind === "workspace" ? (
+				<RowFold
+					data={{ "data-coding-fold": row.workspace }}
+					name={row.name}
+					narrow={narrow}
+					onToggle={(next) => toggle(row.workspace, next)}
+					open={open}
+				/>
+			) : null}
+			<span className={styles.fill} />
+			{Line === undefined ? null : <Line row={row} />}
+		</RowActions>
 	);
 });
 
 /**
- * The add sheet at a row's place, "New session" opening the start screen there: the start opener is read only while the
- * sheet shows (it changes with each move in the app, so a row reading it would render at every move).
+ * Puts `row`'s mention on a drag of its link starting (target §18, "Mentions on a drag"): a conversation's view takes it
+ * as a chip; any other target its full address, as text and as a link.
  */
-function AddAt({ workspace, onDone }: { readonly workspace: WorkspaceId; readonly onDone: () => void }) {
-	const newSession = useNewSession();
-	return <AddThing instead={newSession} onAdded={onDone} onClose={onDone} opens workspace={workspace} />;
+function dragRow(event: DragEvent, row: RailRow, mention: MentionPart, href: string): void {
+	const address = new URL(href, location.href).href;
+	dragMentions(event.dataTransfer, { from: row.workspace, mentions: [mention] }, address);
+	event.dataTransfer.setData("text/uri-list", address);
 }
 
 /**

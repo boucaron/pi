@@ -29,6 +29,7 @@ import { type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { processLock } from "@earendil-works/chord/workers/child";
 import type { EpochMs } from "./api/v1/shared/ids.ts";
+import type { FailedStart } from "./files.ts";
 import { dropKey, isNonce, isProof, listenPipe, newKey, newNonce, pipeOf, proofOf, readKey } from "./local-pipe.ts";
 
 /** A held socket: `release` closes it and removes its file (the process's exit does too). */
@@ -50,7 +51,13 @@ export type ServerRequest =
  * workers' processes, each the leader of a process group of its own (`p4 stop`'s kill ends them too).
  */
 export type ServerStatus =
-	| { readonly kind: "starting"; readonly pid: number; readonly workers: readonly number[] }
+	| {
+			readonly kind: "starting";
+			readonly pid: number;
+			readonly workers: readonly number[];
+			/** What the start does now, value-free ("loading the plugins"): `p4 start` prints each new one. */
+			readonly step?: string;
+	  }
 	| {
 			readonly kind: "running";
 			readonly pid: number;
@@ -61,6 +68,8 @@ export type ServerStatus =
 			readonly startedAt: EpochMs;
 			/** What an apply in flight waits on, and since when; `null` with none. */
 			readonly applying: { readonly on: string; readonly since: EpochMs } | null;
+			/** The starts that died before this one served (`ServerRuntime.failedStarts`). */
+			readonly failedStarts: readonly FailedStart[];
 	  };
 
 /** What the server answers a `command`, or a request it does not know. */
@@ -639,7 +648,11 @@ function isServerAnswer(value: unknown): value is ServerAnswer {
 	if (typeof answer !== "object" || answer === null) return false;
 	switch (answer.kind) {
 		case "starting":
-			return isPid(answer.pid) && isPids(answer.workers);
+			return (
+				isPid(answer.pid) &&
+				isPids(answer.workers) &&
+				(answer.step === undefined || typeof answer.step === "string")
+			);
 		case "running":
 			return (
 				isPid(answer.pid) &&

@@ -18,6 +18,7 @@ import {
 	SessionId,
 	type Static,
 	str,
+	ThingId,
 	TypedPath,
 	union,
 	unknown,
@@ -54,7 +55,7 @@ export function conversationId(key: ConversationKey): ConversationId {
 
 /**
  * A conversation's tools allowlist (a subagent's, set by the main agent only): direct tool names (`read`, `bash`) and
- * code-mode namespaces (`pi__notes__notes`); `[]`: no tools but `subagent`, which every subagent keeps. `null` on a
+ * code-mode namespaces (`pi__markdown_documents__document`); `[]`: no tools but `subagent`, which every subagent keeps. `null` on a
  * setting: none of its own, everything the main agent has.
  */
 export const ToolsAllowlist = arr(str({ min: 1, max: 200 }));
@@ -213,9 +214,10 @@ type DrawnData = { readonly harness: "drawn"; readonly author: InputAuthor; read
  * mention's expansion blocks in order) and the entry it is placed as: the harness's input entry (the author, the
  * mentions with their block counts; none: no `mentions` field), or `drawn`'s kind with its data beside the author (no
  * mentions). The one writer of both, so the sender block is always the message's first part and the expansions its
- * last (`saidParts`). Anyone's but a person's is kept through a Stop (Durable's `onAbort: "keep"`): a subagent's report,
- * another agent's message or a plugin's news has no sender who could send it again, so a Stop leaves it queued for the
- * next run; a person's queued input is withdrawn and handed back to them (`AgentConversation.abort`).
+ * last (`saidParts`). Everything but a person's own typed message is kept through a Stop (Durable's `onAbort: "keep"`):
+ * a subagent's report, another agent's message, a plugin's news or a widget's send (a drawn input) has nobody who could
+ * send it again, so a Stop leaves it queued for the next run; a person's typed message is withdrawn, and the Stop keeps
+ * it for its sender's composer to take back (the sessions plugin's `ReturnsDoc`).
  */
 export function inputDraft(
 	author: InputAuthor,
@@ -253,7 +255,7 @@ export function inputDraft(
 			...expansions.flatMap(({ content }) => content),
 		],
 		entry,
-		...(author.kind === "person" ? {} : { onAbort: "keep" as const }),
+		...(author.kind === "person" && drawn === undefined ? {} : { onAbort: "keep" as const }),
 	};
 }
 
@@ -326,7 +328,7 @@ const NO_MENTIONS: readonly SentMention[] = [];
  */
 export const ServerInput = obj({
 	conversation: opt(ConversationKey),
-	text: str({ min: 1, max: 1_000_000 }),
+	text: str({ min: 1, max: 1_000_000 }), // the sessions plugin's SAID_MAX (sessions builds on the harness, not back)
 	author: InputAuthor,
 	entry: opt(obj({ kind: str({ min: 1, max: 200 }), data: unknown() })),
 	requestId: str({ min: 1, max: 200 }),
@@ -348,4 +350,27 @@ export const SessionInputs = harnessPlugin.remote("inputs", {
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
 	methods: { submit: method(ServerInput) },
+});
+
+/** A thing the agents showed (`pi__things__workspace__open`): its id. */
+export const ShownThing = obj({ thing: ThingId });
+
+/** A thing the agents showed (see `ShownThing`). */
+export type ShownThing = Static<typeof ShownThing>;
+
+/**
+ * What the agents show the people viewing session `session` (the things tools' `open`), on its worker: each `shown`
+ * event is a thing for every session area showing the session when it comes to open beside it, without taking the
+ * focus, whichever conversation the area shows (a subagent's too). An event, never kept: a page opening the session
+ * later gets only the call's card. Its tick is named like the agent thing's Read (`admitBySessionAccess`), which every
+ * holder has.
+ */
+export const ShownThings = harnessPlugin.remote("shown-things", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	state: {},
+	events: { shown: ShownThing },
+	ticks: { read: { gives: ["shown"] } },
 });

@@ -89,7 +89,7 @@ describe("an input's draft", () => {
 		);
 	});
 
-	it("is kept through a Stop for anyone but a person: nobody could send it again", () => {
+	it("is kept through a Stop but for a person's typed message: nobody could send it again", () => {
 		const person = inputDraft({ kind: "person", person: ids.person("p1"), name: "Anna" }, "hi", []);
 		const report = inputDraft(
 			{ kind: "subagent", conversation: ids.conversation("3"), name: "reviewer", outcome: "answered" },
@@ -97,7 +97,15 @@ describe("an input's draft", () => {
 			[],
 		);
 		const news = inputDraft({ kind: "plugin", plugin: ids.plugin("acme.ci"), name: "CI" }, "CI passed", []);
-		assert.deepEqual([person.onAbort, report.onAbort, news.onAbort], [undefined, "keep", "keep"]);
+		const send = inputDraft({ kind: "person", person: ids.person("p1"), name: "Anna" }, "{}", [], {
+			kind: "pi.html-widgets.send",
+			data: {},
+		});
+		assert.deepEqual(
+			[person.onAbort, report.onAbort, news.onAbort, send.onAbort],
+			[undefined, "keep", "keep", "keep"],
+			"a person's typed message is theirs to take back; a widget's send has no words to take back",
+		);
 	});
 
 	it("places each mention's expansion after the said text, in order, and stores its place and block count", () => {
@@ -134,7 +142,7 @@ describe("an input's draft", () => {
 /** A thing mention expanded to three blocks, at the start of the said text. */
 const IDEAS: ExpandedMention = {
 	mention: {
-		type: "pi.notes.notes",
+		type: "pi.markdown-documents.document",
 		subject: { workspace: "w1", thing: "t1" },
 		label: "Ideas",
 		at: 0,
@@ -142,7 +150,7 @@ const IDEAS: ExpandedMention = {
 		outcome: "expanded",
 	} as ExpandedMention["mention"],
 	content: [
-		{ type: "text", text: '<mention n="1" type="pi__notes__notes" label="Ideas">' },
+		{ type: "text", text: '<mention n="1" type="pi__markdown_documents__document" label="Ideas">' },
 		{ type: "text", text: "- one" },
 		{ type: "text", text: "</mention>" },
 	],

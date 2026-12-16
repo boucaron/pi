@@ -7,26 +7,40 @@ import {
 	Components,
 	componentOf,
 	moveOption,
-	pluginTitle,
+	pageHold,
 	SettingsIcon,
 	SmartToyIcon,
 	thingPage,
 	workspacePage,
 } from "@earendil-works/p4/v1/web";
 import { type CardCall, type Label, toolCard } from "@earendil-works/p4/v1/web/transcript";
+import { LocationCommandView, locationCommand } from "./change-location.tsx";
 import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "./contract.ts";
-import { FirstLogin, LocationPicker, SessionLocation, SessionMark } from "./contract.web.ts";
+import {
+	FirstLogin,
+	LocationCommand,
+	LocationPicker,
+	MakeDefaultCommand,
+	PlaceDefaultsCommands,
+	PlacePage,
+	SessionLocation,
+	SessionMark,
+	SessionPlaceCommands,
+} from "./contract.web.ts";
+import { DefaultsCommandsView, defaultsCommands, MakeDefaultCommandView } from "./defaults-commands.tsx";
 import { DEFAULTS, DefaultsMake, DefaultsSettings } from "./defaults-form.tsx";
 import { FirstLogin as FirstLoginView } from "./first-login.tsx";
 import { followFolder } from "./follow-folder.ts";
 import { LocationPickerView } from "./location-picker.tsx";
 import { messages } from "./messages.ts";
-import { sessionsPlugin } from "./plugin.ts";
+import { MoveDialogHold } from "./move-session.tsx";
+import { PlaceCommandsHold, PlacePageView } from "./place-pages.tsx";
+import { SessionCommandsHold, SessionPlaceCommandsView, sessionCommands } from "./session-commands.tsx";
 import { SessionLocationView } from "./session-location.tsx";
 import { SessionMarkView } from "./session-mark.tsx";
+import { sessionMentionPage } from "./session-mention-web.ts";
 
 export default defineFacet((_host, self) => {
-	pluginTitle(self, { plugin: sessionsPlugin.name, title: messages.message("plugin"), icon: ChatBubbleIcon });
 	thingPage(self, AgentKind, {
 		title: messages.message("agentTitle"),
 		icon: SmartToyIcon,
@@ -54,8 +68,20 @@ export default defineFacet((_host, self) => {
 		componentOf(FirstLogin, FirstLoginView),
 		componentOf(LocationPicker, LocationPickerView),
 		componentOf(SessionLocation, SessionLocationView),
+		componentOf(SessionPlaceCommands, SessionPlaceCommandsView),
+		componentOf(PlacePage, PlacePageView),
+		componentOf(MakeDefaultCommand, MakeDefaultCommandView),
+		componentOf(LocationCommand, LocationCommandView),
+		componentOf(PlaceDefaultsCommands, DefaultsCommandsView),
 	]);
 	moveOption(self, followFolder);
+	sessionCommands(self);
+	defaultsCommands(self);
+	locationCommand(self);
+	sessionMentionPage(self);
+	pageHold(self, SessionCommandsHold);
+	pageHold(self, PlaceCommandsHold);
+	pageHold(self, MoveDialogHold);
 	// The agents' edit of their session: a move says the folder, any other edit what it changed.
 	toolCard(self, agentTool(SessionWorkspace.name, "edit"), {
 		describe: (call) => editLabel(call),

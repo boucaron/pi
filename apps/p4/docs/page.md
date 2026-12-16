@@ -8,9 +8,11 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
 | File | What |
 | --- | --- |
 | your `web.tsx` | `defineFacet((host, self) => …)`: `thingPage`, `workspacePage`, `workspaceView`, `appView`, `toolCard`, `pageHold`, `Components`, `Translations` |
-| `src/web/page.tsx` (base) | starts the history owner, follows the links to the page's own addresses (`followLinks`), renders `PageRoot` (the chrome's `frame.tsx`: every `pageHold`, the bars, `PageView`) |
+| `src/web/page.tsx` (base) | starts the history owner, follows the links to the page's own addresses (`followLinks`), renders `PageRoot` (the chrome's `frame.tsx`: every `pageHold`, the bars, `PageView`); once the plugins loaded and none fills it (the chrome's web facet failed to build, threw in this browser, or isn't installed), a notice (`no-root.tsx`) with the command line's repair (`p4 status`, the server's log, `p4 apply`, reload) instead of a blank page |
 | `src/things/page-view.ts`, `view-host.ts` | the page host: which app or view draws the address, an arrival address resolved; links and moves to a target (`useLinks`) |
+| `src/things/modal-routes.ts`, `modal-route-view.ts` | modal routes (`modalRouteView`, the `ModalRoutes` registry) and what the page draws over its main area (`useModalRouteView`); the chrome's `modal-route-host.tsx` draws it |
 | `src/api/v1/web/{held,held-store,access,action,read-tracker,page-slot,route,links,sheet,page-history,popup,viewport}.ts` (base) | holds and the page's store of references, their snapshots (`read`, `can`, `plain`), actions on a hold (`useAction`), the read-but-never-used check, page slots, the address, the link base and the links' listener, sheets, history, menus, the phone form |
+| `src/api/v1/web/{commands,command-scope,scope-walk,command-hooks,key-bindings,key-dispatch,key-events,pending-key,overlay-wrappers}.ts` (base) | commands and their keys: declarations, scopes and handlers, the walk, the bindings, the one key dispatcher and its pending step, the popup wrappers ("Commands and keys" below) |
 
 - `/v1/web` is the author's index: all a plugin's pages need. `/v1/web/kit` beside it holds what only the things and
   chrome plugins use (the page host's parts, the view order, the faces' registries, the tokens' props types) and a
@@ -64,31 +66,34 @@ thing is another mount, so no state of the view's reaches it) and draws loading 
 available") and failed (its words) itself, so the view renders only once its hold is ready:
 
 ```tsx
-// plugins/notes/web.tsx (shortened)
-thingPage(self, NotesKind, {
+// plugins/markdown-documents/web.tsx (shortened)
+thingPage(self, DocumentKind, {
 	title: messages.message("kindTitle"),
-	icon: DescriptionIcon,
+	icon: DraftIcon,
 	views: [
-		{
-			id: NotesView,
-			title: messages.message("view"),
-			area: "main",
-			component: NotesScreen,
-			read: NOTES_READ,
-		},
+		{ id: DocumentView, title: messages.message("view"), area: "main", component: DocumentScreen, read: DOCUMENT_READ },
 	],
-	settings: { component: NotesSettings },
 });
 
-// plugins/notes/notes-view.tsx (shortened)
-export const NOTES_READ = ["list"] as const;
+// plugins/markdown-documents/document-view.tsx (shortened)
+// Nothing in the hold's first answer: the text opens as a session of its own. A view drawing a member names it here
+// (`read: ["list"]`), and `held.data.list` is there on its first render.
+export const DOCUMENT_READ = [] as const;
 
-export function NotesScreen({ held }: ThingViewProps<typeof NotesKind, typeof NOTES_READ>) {
-	const { list } = held.data; // there: the first answer carries it
-	const write = held.can.write; // undefined without Write: no add box
-	const action = useAction(held);
+export function DocumentScreen({ thing, held }: ThingViewProps<typeof DocumentKind, typeof DOCUMENT_READ>) {
+	const text = useCollabText(DocumentText, held.can.read, held.can.write); // the live text, while mounted
+	const write = held.can.write; // undefined without Write: no Edit
 	// …
-	{write && <AddNote onAdd={(text) => action.run((ctx) => write.add({ text }, ctx))} />}
+}
+
+function Editing({ text, write }: { readonly text: OpenText; readonly write: Write }) {
+	const action = useAction(write);
+	// Done: back to reading once every edit made is the owner's.
+	const done = async () => {
+		if ((await action.run(() => text.session.flush())).kind === "done") onDone();
+	};
+	// …
+	<Button disabled={action.pending} onClick={() => void done()}>{t("done")}</Button>;
 }
 ```
 
@@ -121,7 +126,7 @@ sits beside its component (`settings: { component, read? }`, `status: { componen
 its own still gives `title` and `icon` (`views: []`, `plugins/tools/web.tsx`), so Settings and the add dialog name it;
 `thingPage(self, Kind)` registers it without them, as content (`thingPage` in `src/things/thing-page.ts`). A
 configuration kind says so: `configuration: true` (coding tools, instructions, a model provider: what shapes how the
-places below work, against content people open, a notebook; left out, content). It decides, never the views, that the
+places below work, against content people open, a document; left out, content). It decides, never the views, that the
 kind gets no Share of its own (shared through its place) and that a session's "+ New" folds it (`isConfiguration`,
 target-api.md §5). A Settings part's and a status line's `read` names members every reader of the part has (a part never
 shows "Not available" on a Settings face, it draws nothing there). Where the order ends at Settings: [apps.md](apps.md).
@@ -145,13 +150,13 @@ only what is surely read: a conditional read (`flag ? ["list"] : ["list", "order
 alternative read it, a widened read (`string[]`) gives its members as optional.
 
 ```tsx
-const hold = useThing(NotesKind, workspace, notebook, ["list"]); // notebook undefined: nothing held, loading
+const hold = useThing(DocumentKind, workspace, document, ["text"]); // document undefined: nothing held, loading
 if (hold.kind !== "ready") return <Status hold={hold} />;
 const { held } = hold;
-held.data.list; // the members `read` names, all there
-held.can.write?.add; // a tick's snapshot: its members and methods, undefined without the tick
-held.plain.more; // what no tick gives, for anyone let in (state, method and event members: a local contract's keyed,
-// queries, ordered and cached members are never on a snapshot)
+held.data.text; // the members `read` names, all there (here the text's log window)
+held.can.write?.writeText; // a tick's snapshot: its members and methods, undefined without the tick
+held.plain; // what no tick gives (a document's ticks give every member), for anyone let in (state, method and event
+// members: a local contract's keyed, queries, ordered and cached members are never on a snapshot)
 ```
 
 **Every switch over a hold or a list handles its four states:** `loading` draws nothing (or a placeholder),
@@ -244,7 +249,14 @@ const agent = useSessionAgent(session, ["main"]); // the composer: its conversat
   attach) may be out together. `test/api-surface.test.ts` refuses the name in every
   file a plugin's page facet reaches (its `web.tsx` and `contract.web.ts` and their relative imports, `.ts` helpers
   too, tests aside). The base's own hooks under `src/` (`usePagedHold`'s `more`, the held store, page slots,
-  `useAction` itself) are the one exception.
+  `useAction` itself, `useCollabText`) are the one exception.
+- **A shared text** (target-api §4, "A text per thing"): `useCollabText(Text, held.can.read, held.can.write)` opens
+  the text's session while the component is mounted, one per held reference: its calls (the log's follow, a batch a
+  frame, the cursor) are the hook's own, made with the page's background context and ended with the component (a
+  close drains the edits first); a grant change keeps the session and `writable` follows Write. `<TextEditor text
+  language label className />` draws it (CodeMirror in a shadow root: the page's CSP refuses the `<style>` it would
+  add) and shows a refused edit's words under it; a component that leaves editing awaits `text.session.flush()` in its
+  action, so the last keystroke is the owner's before it goes.
 
 ```tsx
 // wrong: no pending, the refusal goes nowhere, and nothing keeps the object held while the call is out
@@ -269,7 +281,7 @@ const action = useAction(held);
 ## The first wave
 
 A wave is the requests the page sends before reading an answer; each costs a round trip.
-`test/open-request-waves.test.ts` pins them: a notebook from its row 1, a workspace's link 2, Back within the
+`test/open-request-waves.test.ts` pins them: a document from its row 1, a workspace's link 2, Back within the
 linger 0.
 
 - Page-wide data (the person, Pi, the owner's plugins) is a `pageHold(self, Hold)`: a component that holds through
@@ -287,7 +299,7 @@ linger 0.
   context; a drawer holding its own lists fetches again on an open after the linger let them go
   ([apps.md](apps.md)).
 - A page hold that walks levels (one hold per level, each from the last one's answer) adds a wave per level to every
-  reload: keep chains out of page holds; hold page-wide objects there (the app switcher reads only `Apps`, Pi and
+  reload: keep chains out of page holds; hold page-wide objects there (the app tiles read only `Apps`, Pi and
   `DefaultApp`).
 
 ## A thing that goes away, optimistic UI
@@ -353,6 +365,7 @@ with `run` shows at its first refusal. Tests fail on it unless they allow the pa
 
 ```tsx
 // Wrong: one action for every row: Delete on B while A's removal is out answers busy, and B stays.
+// (The pattern the notes plugin's list had; it is gone, taken over by Markdown documents.)
 function Notes({ held }) {
 	const action = useAction(held);
 	return rows.map((note) => (
@@ -383,9 +396,13 @@ data only (`SlotValue`: no functions, so what acts on it is a plain module funct
 per part (a session, a thing) kept by the base for the page's life.
 
 ```ts
-export const Draft = notesWeb.pageSlot("draft", { initial: "", stored: { version: 1, schema: str() } });
-const [text, setText] = usePageSlot(Draft, notebook); // useState's pair
-slotOf(host, Draft, notebook).set(""); // the same outside React: read, set, subscribe, remove
+// plugins/markdown-documents/editing.ts, document-view.tsx
+export const DocumentEditing = markdownDocumentsWeb.pageSlot<boolean>("editing", {
+	initial: false,
+	stored: { version: 1, schema: bool() },
+});
+const [editing, setEditing] = usePageSlot(DocumentEditing, document); // useState's pair
+slotOf(host, DocumentEditing, document).set(false); // the same outside React: read, set, subscribe, remove
 ```
 
 - A primitive slot without `stored` names its type: `pageSlot<boolean | undefined>("fold", { initial: undefined })`.
@@ -459,7 +476,7 @@ The rules (whole or paged, no caps, `more`): [plugins.md](plugins.md) §7. On th
   id (`IdOf<typeof Kind>`), or `undefined`: narrow the row by its kind and hold it in the row's component.
 
   ```tsx
-  const hold = useThing(NotesKind, ws, idOf(NotesKind, row), ["list"]); // another kind's row: nothing held
+  const hold = useThing(DocumentKind, ws, idOf(DocumentKind, row), ["text"]); // another kind's row: nothing held
   ```
 
 ## Memo and keys
@@ -495,15 +512,15 @@ counts by identity (a target, a filter's `kind`, `useMove`'s `moved`): keep it i
 ```tsx
 // wrong: a new object every render; a memo or an effect keyed on it runs every render
 function useBoard(workspace: WorkspaceId) {
-	const notebooks = useThings(workspace, { kind: NotesKind });
-	const empty = notebooks.kind === "ready" && notebooks.rows.length === 0;
-	return { notebooks, empty };
+	const documents = useThings(workspace, { kind: DocumentKind });
+	const empty = documents.kind === "ready" && documents.rows.length === 0;
+	return { documents, empty };
 }
-// right: one object per change of what it is made of (`notebooks` is one per change of the list)
+// right: one object per change of what it is made of (`documents` is one per change of the list)
 function useBoard(workspace: WorkspaceId) {
-	const notebooks = useThings(workspace, { kind: NotesKind });
-	const empty = notebooks.kind === "ready" && notebooks.rows.length === 0;
-	return useMemo(() => ({ notebooks, empty }), [notebooks, empty]);
+	const documents = useThings(workspace, { kind: DocumentKind });
+	const empty = documents.kind === "ready" && documents.rows.length === 0;
+	return useMemo(() => ({ documents, empty }), [documents, empty]);
 }
 // a context's value alike
 <Opener.Provider value={(place) => route.go({ kind: "start", place })}> // wrong: new each render
@@ -527,10 +544,12 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 ## The look: Elanor, tokens, Max's specs
 
 - Controls are Elanor's (`Button`, `IconButton`, `TextArea`, `Field`, `SideNavigation`, `Modal`, `Drawer`,
-  `EmptyState`, `Menu`), never hand-rolled.
+  `EmptyState`), never hand-rolled; menus and popovers are `/v1/web`'s wrappers of Elanor's (`Menu`, `ContextMenu`,
+  `Popover`: "Commands and keys").
 - The base's kit pieces (`/v1/web`, target §18) are the one look of their part; use them, never a copy: the settings
   rows (`RowList`, `ValueRow`, `PickRow`, `SwitchRow`, ...; a Settings part draws only these), a row's sheet
-  (`RowSheet`), the one confirm (`ConfirmSheet`), a Settings screen's title (`SettingsPath`), the title row of a screen
+  (`RowSheet`), a question before an act (`ConfirmPopover` in place for a row's act, `ConfirmSheet` for an act with no
+  row), the title row of a screen
   drawn in a pane (`TitleRow`), a picker's frame (`PickerShell`: a popover on a desktop, a sheet on a phone), the search
   above a list (`SearchField`), a refusal's line under its control (`ErrorLine`, `[data-error-line]`) and the neutral
   "Not available" (`NotAvailable`).
@@ -554,6 +573,14 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   A control inside content that must not be copied turns selection off in its own module (the transcript's picture
   grid, a command's `$`). **New content text opts in in the change that adds it** (pinned by "selects what was said and
   answered…" in `plugins/transcript/test/transcript-view.test.ts`).
+- **Select all takes a pane's region** (`data-selectable`): Cmd+A (Ctrl+A) outside a field selects the focused pane's
+  selectable content alone, never the whole page, through the layout's Select all (`pi.layout.select-all`, target
+  §21). A view marks the element holding what Select all should take with `data-selectable` (the transcript's rows,
+  `list/virtual-list.tsx`, the rows drawn; a document's version; a file viewer's text), the one region of its content a
+  person would copy whole, its selection opted in as above. Each pane handles the command in its own scope while it
+  holds a region (`SelectAllCommand`, `plugins/layout/pane-commands.tsx`), taking the region around the focus, else its
+  first (a pane's body takes the focus from a press on nothing focusable); in a pane without one, and in a field, the
+  key stays the browser's. A terminal's screen is no region: it selects as the terminal does.
 - Design desktop and phone before building; Max's specs are the target:
   [Message](https://radius.earendil.com/artifact/01m8eyjht2e1d8anth59tfaf6c),
   [Chip](https://radius.earendil.com/artifact/01m8965m20evav64f0kaxyznek),
@@ -572,22 +599,46 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 
 ## Phone and desktop
 
-- **The window's top row is the chrome's title bar** (`plugins/chrome/title-bar.tsx`), one per window. In the macOS
-  and Windows apps it sits beside the window's controls; in a browser it is an ordinary top row. Never draw a bar of
-  your own: name your screen with `TitleBarTitle { title, subtitle?, icon? }` and put each of its buttons in a
-  `TitleBarItem { children }` of its own (`/v1/web/chrome`). Both render where you declare them, so they keep your
-  context. The title and its subtitle take any content (a link to another place, a control), not only words. The
-  latest title mounted shows. The bar shows the items in tree order, your frame's before your screen's; what doesn't
-  fit folds into ⋯ from the end, the deepest and last declared first, at both widths: no width checks of your own.
-  Several controls share an item only when they must stay together (they fold as one). Inside a hosted view both
-  render nothing. A page no
-  app draws is named in the bar by the chrome already (`TargetTitle`, its Settings by their path): an app and the
-  screens it draws name themselves, a view opened alone doesn't. Everything else is content below the bar, clear of the
-  window's controls (recipes.md, "I want my screen's title and buttons in the window's title bar"). The bar is on the
-  page's `canvas` with a `border-secondary` hairline at its foot, as Elanor's top navigation; an app's own frame
-  around its content (the coding app's rail, a session's bands of tabs) is `canvas` too, parted from the content by
-  hairlines, as Elanor's `Layout` and `Sidebar` are; what is selected in it takes Elanor's `fill-secondary` (the
-  focused band's tab in use) or the ghost fills (the rail's selected row).
+- **The window's top row is the chrome's title bar** (`plugins/chrome/title-bar.tsx`), one per window. In the macOS and
+  Windows apps it sits beside the window's controls; in a browser it is an ordinary top row. It holds the chrome's end
+  items, the same for every app: the owner's Plugins chip, the connection while not connected, the account. No π, no app
+  switcher, no app's or screen's name: the bar names nothing itself (an app's own rail says where the page is; apps are
+  switched from the main area, ⌘K's Switch app and the host's Back and Forward). Never draw a bar of your own. A control
+  that must stay in reach while the main area changes (the coding app's ☰ on a phone, where its rail has no room) goes
+  in a `TitleBarItem { children }` of its own (`/v1/web/chrome`), at the bar's start. A screen that nothing else names
+  where the reader can see it (the coding app's session while its rail is out of view: a phone, a collapsed sidebar)
+  names itself with `TitleBarTitle { title, subtitle?, icon? }`, after the items, taking only the room they leave
+  (truncated, without its icon below 8rem, gone below 4rem); the latest mounted shows, and with none the bar has no title. Both render where you declare them, so they keep
+  your context. The bar shows the items in tree order, your frame's before
+  your screen's; what doesn't fit folds into ⋯ from the end, the deepest and last declared first, at both widths: no
+  width checks of your own. Several controls share an item only when they must stay together (they fold as one). Inside
+  a hosted view an item or a title renders nothing. Otherwise a screen names itself in its content where it needs a
+  name (a Settings face's own head). Everything else is content below the bar, clear of the window's controls (recipes.md, "I want a control in
+  the window's title bar"). **A control on every page** (a font switcher, a status of your plugin's) is a `TitleBarItem`
+  your page hold renders (`pageHold`, "The first wave"): the frame renders the page's holds inside the bar's state after
+  the app and its screen, so the item shows in the bar wherever the page is, after the app's and the screen's items, and
+  folds into ⋯ first. Never portal into the bar's markup yourself: its elements are the chrome's and change.
+
+  ```tsx
+  import { defineFacet } from "@earendil-works/p4/v1";
+  import { pageHold } from "@earendil-works/p4/v1/web";
+  import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
+
+  function FontHold() {
+  	return (
+  		<TitleBarItem>
+  			<FontMenu />
+  		</TitleBarItem>
+  	);
+  }
+  // web.tsx
+  export default defineFacet((_host, self) => pageHold(self, FontHold));
+  ```
+
+  The bar is on the page's `canvas` with a `border-secondary` hairline at its foot, as Elanor's top navigation; an app's
+  own frame around its content (the coding app's rail, a session's bands of tabs) is `canvas` too, parted from the
+  content by hairlines, as Elanor's `Layout` and `Sidebar` are; what is selected in it takes Elanor's `fill-secondary`
+  (the focused band's tab in use) or the ghost fills (the rail's selected row).
 - **The window's zones**, in an app's window (the host bridge's `--titlebar-area-*` and `--safe-area-inset-*`):
   backgrounds reach the window's edges; the title bar lies in the titlebar area; content stays in the safe area. A
   panel of your own that reaches the window's top (a drawer, a sheet) pads its content below
@@ -601,8 +652,9 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   Never measure a container for it: a narrow desktop pane shows the desktop form, and a look that follows the pane
   uses `@container` (each pane's body is a query container).
 - **The main area scrolls, never the document** (`plugins/chrome/frame.module.css`): a view sits in a scroller from the
-  bar's end to the window's (padded as the bar is, but for an app placing the chrome's items, [apps.md](apps.md)), so
-  its sticky elements stick at the main area's top inset (one padding below the bar) and what it positions absolutely
+  bar's end to the window's (padded as the bar is, but for an app, which insets what it draws itself:
+  [apps.md](apps.md)), so its sticky elements stick at the main area's top inset (one padding below the bar, none in an
+  app) and what it positions absolutely
   scrolls with it. The view's root is a flex item of the main area, a column of the
   window's height below the bar: `flex: 1; min-block-size: 0` fills it (`plugins/coding/coding.module.css`'s `.app`);
   never compute a height from the window's (`100dvh` less a bar's guess misses an app's titlebar area). Read a
@@ -643,13 +695,47 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
 - Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, drawer below); every dismissal
   calls `onClose`, which is your `sheet.close()`, and its close button is `[data-sheet-close]`
-  (`plugins/things/sheet-frame.tsx`). A question before an act is the one confirm, `ConfirmSheet { title, text, act,
-  danger?, onConfirm, onClose }`, rendered while it asks (it opens as it mounts, its own history entry; Cancel
-  `[data-things-confirm-cancel]`, the act `[data-things-confirm-go]`; `plugins/things/row-sheet.tsx`). Phone touch
-  targets: at least `var(--semantic-dimension-size-x-large)` (3rem, 48 px); Elanor's `Dropdown` and `SearchableDropdown`
-  keep their own trigger and row sizes (32 px field triggers and rows).
+  (`plugins/things/sheet-frame.tsx`). **A question before an act**: a row's act asks in place, `ConfirmPopover {
+  trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
+  every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
+  sign-in's Sign out, `plugins/chrome/me-sign-ins.tsx`). Its
+  owner moves the focus on where the act takes the row away (the next row's act, else a heading): the popover then
+  leaves it there. An act with no row to anchor to (Restart server from the command menu) asks in
+  `ConfirmSheet { title, text, act, danger?, onConfirm, onClose }`, rendered while it asks (it opens as it mounts, its
+  own history entry; `plugins/things/row-sheet.tsx`). Both: Cancel `[data-things-confirm-cancel]`, the act
+  `[data-things-confirm-go]`, a refusal inside, only the act's outcome closing it while it is out, Back aborting its
+  context. Phone touch targets: at least `var(--semantic-dimension-size-x-large)` (3rem, 48 px); an icon button keeps
+  Elanor's size and gets its target from an unseen area around it below 48rem (`plugins/chrome/me-sign-ins.module.css`,
+  `.signOut::after`); Elanor's `Dropdown` and `SearchableDropdown` keep their own trigger and row sizes (32 px field
+  triggers and rows).
 - A sheet shown at one width only (a phone drawer) is closed with `sheet.close()` when the viewport crosses, so no
   invisible sheet keeps a history entry (`plugins/coding/app-frame.tsx`).
+- **A modal route draws its own frame by the viewport** ("Modal routes" below): the person's own
+  (`plugins/chrome/me-modal-route.tsx`) is a modal from 48rem (the person as its head, the groups of sections in
+  Elanor's `SideNavigation` (`Group`, `GroupLabel`) at its start, Sign out at its foot over a hairline, the chosen
+  section beside it under a one-line head, one size whatever the section: as wide as Elanor's sidebar beside a medium
+  content column (`--semantic-dimension-size-sidebar` and `-max-width-content-medium`, 48rem, with the section's
+  insets: about 66rem) and 44rem tall, never wider than the viewport's padding leaves nor taller than the window less
+  its margins, so a section's rows of four columns and the keys editor's commands have room; the section scrolls with
+  its foot fading out (Elanor's scroll-area fade depth, as much room at its end), so a row the edge cuts reads as more
+  to scroll to; the chosen section's link is the popup's `initialFocus`; a nested sheet's `[data-nested-dialog-open]` dims it with
+  `--semantic-color-background-scrim`) and a sheet at the window's height below (`Drawer`, in pages: the head, the
+  groups as rows and Sign out below them, then a section with Back at its bar's start, its title centred, the close
+  button at the end, both 48 px targets, the bar clear of the window's controls as a `SheetFrame`'s drawer). A width
+  crossing 48rem swaps one for the other: its piece (the section) is in the address and stays; what it drew inside
+  goes with the frame it drew it in (a sign-in's open question closes, a section's scroll starts at the top).
+- **The person's settings draw rows of their own** (`plugins/chrome/setting-row.tsx`), not the kit's: each group of a
+  section is one Elanor `Grid` of four columns, a row a `Grid.Subgrid` (its label, the line under it, over the first
+  two; a column of room; its control or value in the last, at the end), so every row's end starts at one line; below
+  40rem of the grid's own width (a phone's sheet) a control stacks under its label at the row's whole width, a value
+  (a role) stays beside its label at the row's end. A row about one thing with an act on it (`SettingActRow`: a
+  sign-in, its name and facts over the first three columns, its Sign out at the end) keeps the act beside them at every
+  width. The window
+  owns the row and names what stands at its end: a preference's component draws only its control, given the ids of
+  the row's label and line (`PreferenceControlProps`: `aria-labelledby`, `aria-describedby`), and a choice among values
+  is `PreferenceChoice` (Elanor's `Dropdown`, `/v1/web/preferences`); the profile's name is an Elanor `Input` there,
+  saved as it is left. An editor too big for a row is a section of its own (`preferenceSection`, the keys editor's):
+  target §16.
 - Panes: `PaneLayout` (splits and tabs on a desktop, chips on a phone), a host's grid in a stored page slot of its own
   (`parsePaneTree` reads it back). Hand the layout your whole tree and the panes you have (it hides the rest, never
   filter the tree) and apply each edit it hands to your tree as it is then: `onChange={(edit) => setTree((now) =>
@@ -679,7 +765,7 @@ stylesheets and fonts the page links outside the bundle. What it keeps, by reque
 
 | Request | Rule |
 | --- | --- |
-| a top-level navigation to an app address: `/`, `/me` (or `/me/`), `/-/…`, `/w/<id>/…`, an arrival address `/at/w/<id>…`, as `routeOf` reads them | the network; the kept page when it fails or has not answered in 3 s. Only an ok, basic HTML page naming its base bundle is kept, with the web surface's files it names: one page, the same at every address. A framed page (in the Radius shell's frame) is the network's |
+| a top-level navigation to an app address: `/`, `/-/…`, `/w/<id>/…`, an arrival address `/at/w/<id>…`, as `routeOf` reads them (paths only: a modal route rides in the query) | the network; the kept page when it fails or has not answered in 3 s. Only an ok, basic HTML page naming its base bundle is kept, with the web surface's files it names: one page, the same at every address. A framed page (in the Radius shell's frame) is the network's |
 | `/_chord/web/…` but the base hash | the cache, then the network (kept in the kept page's version's cache): named by content, never stale. The newest two base versions are kept |
 | `/tokens.css`, `/fonts/…` | the network, the last copy kept in the shell cache (a failed write changes no answer); that copy when the network fails. The install keeps the stylesheets the page links (each settled on its own: a failed one, or a failed page file, ends no wait for the others), so one visit starts offline with its colours and layout; a font file is kept once a page loaded it through the worker, from the second load on |
 | everything else: `/_p4/…`, a plugin's `/x/…`, `/_chord/web/base`, non-GET, other origins | the network, untouched |
@@ -717,12 +803,17 @@ const sheet = useSheet();
   connects again, so a replay keeps them open. An `open` an async continuation makes after its component went shows
   nothing (its `ended` runs).
 - From a sheet, navigate while it is open: the page takes the sheet's entry. From `ended` it goes back, then pushes.
-- A menu's root takes `usePopup()`, so it closes on Back and Forward.
+- A menu or a popover is `/v1/web`'s `Menu`, `ContextMenu` or `Popover` (Elanor's, its root taking `usePopup()`), so it
+  closes on Back and Forward and is an overlay the view under it gets no commands through ("Commands and keys").
 - A link to a target is `<a href={links.href(target, to?)}>` (`useLinks()`, "The address and links" below); a link to
-  another address of the page's own (home, `/me`) is `<a href={href(path)}>` (`useLinkHref()`); either `href` on
-  Elanor's link parts, and nothing else: no `onClick`. The base's one listener follows a plain click on it in place (`navigate`), a
+  another address of the page's own (home) is `<a href={href(path)}>` (`useLinkHref()`), a modal route over the page
+  shown `<a href={modalRouteHref(id, piece)}>` (`useModalRouteHref()`, "Modal routes" below); any `href` on
+  Elanor's link parts, without an `onClick`. The base's one listener follows a plain click on it in place (`navigate`), a
   link under the host's link base too; a click with a modifier key or another button, a link with a `target` or
   `download`, a fragment of this page and an address the router doesn't read (`/x/…`, `/_p4/…`) stay the browser's.
+  Add `data-p4-reactivate=""` to a link that should start a fresh screen visit when picked again (a search result).
+  With the page's screen shown, an exact address or an arrival with the same target, explicit app or view, and piece
+  renews the current entry and closes any sheets over it. The link still names its ordinary address.
   A button that goes to a target (not a link) calls `links.open(target, to?)`; to another address, `navigate(path)`.
 - An address elsewhere (a provider's sign-in, a site's page) is `<a href={url} target="_blank" rel="noopener">`
   (`rel="noreferrer noopener"` to send no referrer), not a button calling `window.open`: a link can be copied and
@@ -742,13 +833,80 @@ const sheet = useSheet();
   replace that would repeat the entry below goes back to it (a press focusing a pane, a view closed), so Back always
   moves. The limit: the entry it replaced stays ahead, so one later Forward lands on the screen already shown (no two
   entries in a row show one screen, but for that one). A place gone while shown is replaced by the nearest place
-  above. Full table: target-api §21 "Back, reload, links".
+  above. A modal route is one entry: opening it is a step; every change inside it (a section, the phone's Back to its
+  list, its route's `go` or `replace`) is in place; Close (or Back) goes back to the page under it, Forward reopening
+  it at its last section, or replaces in place where that entry is none of this document's (a cold link, a reload);
+  a link from inside it to another page is a step, Back reopening it. Full table: target-api §21 "Back, reload,
+  links".
+
+## Modal routes
+
+**Problem.** Some screens belong over whatever page shows, not in its place. The person's own settings (their profile,
+preferences, sign-ins) opened from the account must not take them away from the session they were in, and a reload,
+Back and a copied link must still show them. **Rule:** a modal route is a registered page part drawn over the main area
+by the chrome's frame, named by the address's last query field, one at a time, one history entry (target §21,
+"Modal routes"):
+
+```text
+/w/<pi>/<webshop>/<deploy-fix>?app=pi.coding.app                                  the session
+/w/<pi>/<webshop>/<deploy-fix>?app=pi.coding.app&modal=pi.chrome.me               the account over it: a step
+/w/<pi>/<webshop>/<deploy-fix>?app=pi.coding.app&modal=pi.chrome.me/sign-ins      a section chosen: in place
+Back, the close button or Escape                                                  the session, as it was
+Forward                                                                           the modal route again, at Sign-ins
+```
+
+- **Two parts:** the page (path and query) and the modal route. What decides the page reads the page's part alone
+  (`useRoute`, `useAddress`, `usePageView`, `useScreenId`), so opening, changing or closing a modal route renders
+  nothing of the page under it, restarts none of its effects and is no arrival for the main area (nothing put back, no
+  focus taken: the frame tells it by the entry's screen key and page address, on either event a traversal comes by). Its
+  host reads its own part (`useModalRouteView`, `/v1/web/kit`).
+- **Its id** is `<plugin>Plugin.modalRoute(short)`'s `ModalRouteId`, a brand of its own: no view or app id goes where it
+  goes, nor it where they go.
+- **Corrections keep it, steps drop it:** `redirect(path)` writes the page's part and keeps the modal route the entry
+  has when the move is made (one `path` names takes its place); `navigate(path)` to another page drops it unless `path`
+  names one. A host's replace (`replaceAddress`, the host bridge's) writes both parts exactly as given. The address
+  builders (`targetPath`, `homePath`, `atPath`) write pages only; `modalRoutePath(page, id, piece)` (the base's) puts a
+  modal route over one.
+- **Open it with a link:** `useModalRouteHref()(id, piece?)` (`/v1/web/kit`) over the page the address shows, under the
+  link base; the step keeps the page's screen key (its lists stay) and copies nothing else of the entry's state, so
+  from an open sheet it takes the sheet's entry and the sheet closes.
+- **Inside it, in place:** `navigate` decides from the address: a link to the same page under the same modal route id (a
+  section's `<a href>`, nothing marked on it) is a replace, one to the same page without it is Close. Its route's `go`
+  and `replace` are both in place (one entry per modal route: a modal route gets a view's `ViewRoute`, so a shared
+  section list or route helper works unchanged). Its own replace (`replaceModalRoute`, through its host) is written only
+  while the entry it is made on still names that modal route: a fallback that comes after a Close writes nothing.
+- **Close it with `close`** (`ModalRouteProps`; `closeModalRoute`): the sheets over it close first, then back to the
+  entry below where it is this page without the modal route and of this document (Forward opens it again), else in
+  place, the key kept (a cold link; after a reload, where a traversal would load the page anew). Every way out calls it:
+  the ×, Escape, a press beside it, a swipe.
+- **Escape:** the innermost active thing takes it. A field being edited inside a modal route (a rename) cancels its edit
+  and stops the key there (`event.stopPropagation()` in its `onKeyDown`: Base UI's dismissal listens on the document);
+  the next Escape closes the sheet or the modal route.
+
+```tsx
+// plugins/chrome/contract.web.ts and web.tsx (shortened)
+export const MeModalRoute = chromeWeb.modalRoute("me");
+modalRouteView(self, { id: MeModalRoute, component: MeModalRoutePart, route: meRoute });
+// plugins/chrome/account.tsx: the account, a link to the person's modal route over the page shown
+<ButtonLink aria-label={t("account", name)} href={useModalRouteHref()(MeModalRoute)}>{name}</ButtonLink>
+// plugins/chrome/me-modal-route.tsx: a section, a plain link `navigate` follows in place, at both widths
+<SideNavigation.Link href={href(MeModalRoute, meRoute.format(section))} ref={key === chosen?.key ? active : undefined}>
+  {title}
+</SideNavigation.Link>
+<Modal.Popup initialFocus={active}>…</Modal.Popup>
+```
+
+An id no plugin registers shows a dismissible "Not available"; a modal route that throws (its component or its piece's
+parse: the modal route's boundary holds both) shows its failure in a frame that closes as it would, another section
+trying again; nothing shows while the modal routes load. Sheets open over it (their entry carries its address), and
+Escape closes the innermost first.
 
 ## The address and links
 
 ```text
 /w/<pi>/<…>/<ws>[/t/<thing> | /p/<person> | /g/<group>][/settings][/-/<piece>][?app=<app> | ?view=<view>]
 /at/w/<ws>[/t/<thing> | /p/<person> | /g/<group>][/settings][/-/<piece>][?from=<app> | ?app=<app> | ?view=<view>]
+…[?|&]modal=<id>[/<segment>…]                 after either (and home's), last: a modal route over that page
 ```
 
 The first is the full address: `?app=` names the app drawing the main area (target §21), `?view=` a view and no app;
@@ -790,10 +948,65 @@ const links = useLinks(); // one object while the drawing app, the link base and
   (`pi.transcript.session`), as they are, in a query value (`?view=`, `?app=`, `?from=`) and inside a path segment (a
   piece, a tab key: `~v.pi.transcript.session`): no name holds `/` or `~`. A segment read back is checked against its
   brand's schema (`checkValue(ViewId, segment)`) before it is taken as one.
+- **Synced group ids** can contain separators. The group segment formatter in `route.ts` adds a marked escape so
+  the HTTP router can serve the page after one URL decode. The page decodes that escape to recover the stored id.
 - **A view never writes the address.** Its host hands it its piece (after `-`) as `route: ViewRoute<R>`, parsed by
   the `RouteShape<R>` it registers; `go` pushes, `replace` replaces. Its `format` writes no segment `""`, `.` or `..`
   (no address carries one back: the address's formatters throw for it). A view hosting others passes `route.inner` on. A
   `PageView` replacement maps its page's piece changes with `usePageStep(page, current)` (`/v1/web/kit`).
+
+## Commands and keys
+
+A command is a named action Cmd+K and the keys editor list and a key, the menu or a button runs (target-api §21,
+"Commands and keys"). Declare it once, as a constant every importer names by its id, and register it from your web
+facet; implement it with `useCommand` in the view that knows its target:
+
+```tsx
+// contract.web.ts: the declaration (other plugins name it too)
+export const NewTerminal: Command = {
+	id: terminalsPlugin.id("new-terminal"),
+	title: messages.message("newTerminal"),
+	icon: TerminalIcon,
+	keys: ["mod+shift+t"],
+};
+// web.tsx, in the facet
+command(self, NewTerminal);
+// the session's view: the handler captures its session; nothing for a reader who can't
+const create = useAction(terminals);
+useCommand(NewTerminal, canMake ? () => create.run((ctx) => terminals.create({ at: workspace }, ctx)) : undefined);
+```
+
+- **The handler lives in the component that knows its target**, never in a plugin-level function: it captures its
+  objects and state, and its calls go through `useAction` as any. It runs only while that component is mounted on the
+  focus's path (a hidden tab's view keeps its handler but holds no focus), so a command of a view nobody shows does
+  nothing and the key goes on to the browser. A handler that asks first answers `{ page: <MovePage … /> }`: Cmd+K opens
+  on that page, which draws its choices with the commands plugin's `CommandGroup` and `CommandItem` (`/v1/web/commands`;
+  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up;
+  `onContinue` goes on within the page, Tab on the highlighted choice) and filters them by `useCommandMenuQuery()`
+  (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the page's own to the field).
+  A control opens the menu on a titled page with `useOpenCommandMenu()`.
+- **A narrower part** (a list whose Backspace deletes the selected row) wraps itself in `<CommandScope>`; the base and
+  the built-ins draw every other scope (the page, the main area, each hosted view and pane, the sheets and popups, and
+  what a title bar item or a drawer portals out of its scope). A command taking args declares their schema (`args`,
+  required by the type); its keys hand them. A view whose content needs its Ctrl chords (a terminal, a code editor) is `<CommandScope keeps="ctrl">`, and
+  its own key handling asks `useCommandTakes()` before taking a key, leaving one a command takes alone.
+- **A field's own keys** (the composer's Send: its meaning depends on its state) are commands too, so the person can
+  change them; the field listens itself with `useKeyMatch(Send)` in its `onKeyDown` and calls `preventDefault()` on a
+  match: the dispatcher leaves a handled key alone.
+- **On a key you handle, `preventDefault()`, never `stopPropagation()`:** a stopped press never reaches the window, so
+  no command runs for it (Cmd+K with the focus on your control). Where a parent widget would take a key from your
+  element too, stop only the plain keys it takes, never a chord (`plugins/files/files-tree.tsx`, the folder menu's
+  trigger). The one exception: a field recording a key (`plugins/commands/key-recorder.tsx`) stops every press it
+  records, chords included, in its capture phase: the press is the new key's text, never a command's.
+- **A command's keys on a button:** `useCommandKeys(Command)` ("⇧⌘T"), `null` for none.
+- **Menus and popovers** are `/v1/web`'s `Menu`, `ContextMenu` and `Popover`, never Elanor's own: their root takes
+  `usePopup` (closed on Back) and their popup is a modal scope, so a key pressed inside goes to the page-level commands
+  and never to the view under it. To open and close one yourself, pass your `usePopup()` answer as the root's `popup`
+  (no `open` or `onOpenChange` beside it). A sheet's `SheetFrame` and the small sheets are modal scopes already.
+- **No `keydown` listener on `window` or `document`:** the base's dispatcher is the one. A gesture's own key on an element
+  it holds (Escape during a drag) stays the element's.
+- An app keeping the reader in (`chrome: "app"` without `useChrome(true)`) gets no page-level commands: the chrome's frame
+  calls `usePageCommands(false)` for it.
 
 ## Browser tests
 
@@ -843,17 +1056,18 @@ useEffect(() => {
 ```
 
 **A method's answer shown.** An answer fetched in an effect is stale at once: another's change never reaches it, and
-two answers race. Show the member the hold follows; a method that reads now (notes' `page`) is for a reader that
-keeps no list, an agent's tool.
+two answers race. Show what the hold follows; a method that reads now (a document's `readText`) is for a reader that
+follows nothing, an agent's tool, or for what never changes (a widget's version once written).
 
 ```tsx
-// wrong: a page read now, kept in state
-const [notes, setNotes] = useState<readonly Note[]>([]);
+// wrong: the text read now, kept in state
+const [markdown, setMarkdown] = useState<string | undefined>();
 useEffect(() => {
-	void action.run(async (ctx) => setNotes((await read.page({}, ctx)).rows));
+	void action.run(async (ctx) => setMarkdown((await read.readText({}, ctx)).markdown));
 }, [read]);
-// right: the followed member, named in the view's `read`: its first answer carries it, each change renders it
-const { list } = held.data;
+// right: the text followed (a shared text opens as a session, `useCollabText`; a followed member is named in the view's
+// `read`, its first answer carrying it): each change renders it
+const text = useCollabText(DocumentText, held.can.read, held.can.write);
 ```
 
 **A sheet closed or a move made after its opening ended.** An answer that lands after the person closed the sheet
@@ -863,13 +1077,13 @@ const { list } = held.data;
 // wrong: closes whatever sheet is open when the answer lands
 const signed = await action.run((ctx) => edit.signIn({ attempt }, ctx));
 if (signed.kind === "done") sheet.close();
-// right: only while its own sheet is still open (plugins/mcp/server-settings.tsx)
+// right: only while its own sheet is still open
 if (signed.kind === "done" && sheet.isOpen(SIGN_IN_SHEET)) sheet.close();
 ```
 
-A sheet that may open again under its id meanwhile counts its openings and checks its own (`opening` in
-`plugins/auth/doesnt-work.tsx`); a make that answers after its sheet closed checks the same before it moves to what it
-made (`docs/recipes/rc-team/new-notebook.tsx`).
+A sheet that may open again under its id meanwhile checks that its own opening is still shown: a form drawn once per
+opening knows when its opening ended, and a make that answers after its sheet closed checks it before it moves to what
+it made (`docs/recipes/rc-team/new-document.tsx`).
 
 **A member read and never used** renders the component at every change of it (reported at its unmount, "Holds").
 
@@ -913,7 +1127,7 @@ navigate(`/w/${session}`); // wrong: "Not available"
 links.open({ kind: "workspace", workspace: session }); // right
 ```
 
-**An id packed into a piece:** a view id or a plugin's name holds `.` (`pi.notes.notes`, `acme.polls.results`), so a
+**An id packed into a piece:** a view id or a plugin's name holds `.` (`pi.markdown-documents.document`, `acme.polls.results`), so a
 `.` never separates ids. An id goes in its own segment as it is, read back against its brand's schema; when it must
 share a segment, the separator is `~`, which no name or id holds.
 
@@ -948,15 +1162,26 @@ page twice.
 <a href={href(path)}> // right
 ```
 
-**A menu that survives Back.**
+**A menu that survives Back, or lets keys through to the view under it.**
 
 ```tsx
-<Menu.Root> // wrong
-<Menu.Root {...usePopup()}> // right
+import { Menu } from "@earendil-works/elanor-react"; // wrong: Elanor's own
+<Menu.Root>
+import { Menu } from "@earendil-works/p4/v1/web"; // right: its root takes `usePopup`, its popup is a modal scope
+<Menu.Root>
 ```
 
 **An answer or a context value made afresh in render**, then reflected up: renders without end (the wrong and right
 code: "Identity").
+
+**A command handler's answer:** a handler answers nothing, a promise, or `{ page }`; an arrow returning another value
+is ignored (TypeScript lets a `() => void` handler return anything, so the base takes only an object holding a `page`
+as a page).
+
+```tsx
+useCommand(Pin, () => slot.set(true)); // answers `true`: ignored, as nothing
+useCommand(MoveSession, () => ({ page: <MoveToPage session={workspace} /> })); // the menu opens on this page
+```
 
 **A focus thief.**
 
@@ -970,9 +1195,9 @@ code: "Identity").
 
 | What | Where |
 | --- | --- |
-| A kind's page entry and view: `read`, `held.data`, `held.can`, `useAction(held)`, memoized rows | `plugins/notes/web.tsx`, `plugins/notes/notes-view.tsx` (`NotesScreen`) |
+| A kind's page entry and view: `read`, `held.data`, `held.can`, `useAction(held)`, memoized rows | `plugins/markdown-documents/web.tsx`, `plugins/markdown-documents/document-view.tsx` (`DocumentScreen`) |
 | A page hold: one hook, renders null, gated by params | `plugins/chrome/web.tsx` (`MeHold`, `PiHold`), `plugins/chrome/plugins-chip.tsx` (`OwnerPluginsHold`) |
-| `useHeld`, `useHeldEach` (the API, not `HeldStore`); a read set as a module constant | `src/api/v1/web/held.ts` (`useHeld`, `useHeldEach`), `plugins/chrome/me-page.tsx` (`LIST`) |
+| `useHeld`, `useHeldEach` (the API, not `HeldStore`); a read set as a module constant | `src/api/v1/web/held.ts` (`useHeld`, `useHeldEach`), `plugins/chrome/me-sign-ins.tsx` (`LIST`) |
 | `useThing`, `useWorkspace` over `useHeld`; a hook of your own copies this shape | `src/things/thing-page.ts` (`useThing`, `useWorkspace`) |
 | A call's result, pending and error per resource | `src/api/v1/web/action.ts` (`useAction`) |
 | A page slot: data only, typed, optionally stored | `src/api/v1/web.ts` (`plugin(...).pageSlot`), `src/api/v1/web/page-slot.ts` (`usePageSlot`, `slotOf`) |
@@ -980,14 +1205,21 @@ code: "Identity").
 | Whole and paged list hooks | `src/things/lists-page.ts` (`useThings`, `useWhole`; `usePicker`, `usePagedHold`) |
 | What still draws while the next address loads: one pure rule the frame follows (for its bar and the page it gives `PageView`) and the view host's binding, the very page back where nothing changed | `src/things/page-view.ts` (`drawnPage`, `useDrawnPage`) |
 | A sheet: `open`, render while `isOpen`, `SheetFrame` | `plugins/chrome/corner-button.tsx` (`PhoneCorner`), `plugins/chrome/page-sheets.tsx` (`AppsSheet`), `plugins/things/sheet-frame.tsx` (`FramedSheet`) |
-| `usePopup` on a menu | `plugins/chrome/account-menu.tsx` (`AccountPopup`), `plugins/things/rows.tsx` (`PickMenuRow`) |
-| A link: each entry a plain `href` | `plugins/chrome/app-switcher.tsx`, `plugins/chrome/app-tiles.tsx` |
+| A popover from `/v1/web`'s wrapper, its open state the caller's (`popup`) | `plugins/things/picker-shell.tsx` (`PickerShell`) |
+| A row's act asked in place, its focus handed on once the act took the row away: a popover refusing to close while the act is out, Back aborting it; the owner focusing the next row and announcing (Elanor's `announce`) | `plugins/things/confirm-popover.tsx` (`ConfirmPopover`, `backTo`), `plugins/chrome/me-sign-ins.tsx` (`Groups`, `OtherRow`) |
+| A menu from `/v1/web`'s wrapper on the caller's `usePopup`; a context menu noting its change in the same event (a copy of the answer, its link kept) | `plugins/chrome/corner-button.tsx` (`DesktopCorner`), `plugins/things/rows.tsx` (`PickMenuRow`), `plugins/transcript/send-menu.tsx` |
+| A sheet's frame as a modal command scope on its popup's element | `plugins/things/sheet-frame.tsx` (`FramedSheet`: `useOverlayCommandScope`) |
+| A modal route: its registration and piece, its two frames by the viewport, each popup a modal command scope (`useOverlayCommandScope`), sections chosen in place; its host in the frame | `plugins/chrome/contract.web.ts` (`MeModalRoute`, `meRoute`), `plugins/chrome/me-modal-route.tsx` (`MeModalRoutePart`, `DesktopMe`, `PhoneMe`), `plugins/chrome/modal-route-host.tsx` (`ModalRouteHost`, `Hosted`); the base's `src/things/modal-route-view.ts`, `src/api/v1/web/route.ts` (`navigate`, `modalRoutePath`, `replaceModalRoute`, `closeModalRoute`) |
+| A preference's control in the person's own modal route, named by the row the window draws: a choice, saved at once, its failure under it | `plugins/chrome/theme.tsx` (`ThemePicker`), `plugins/transcript/detail-picker.tsx` (`DetailPicker`); `plugins/preferences/contract.web.ts` (`PreferenceView`: `group`, `description`; `PreferenceControlProps`, `PreferenceChoice`), `plugins/preferences/choice.tsx` |
+| The window's rows on Elanor's grid of four columns, the window owning the row and naming its end; a field saved as it is left, Escape taking the edit back | `plugins/chrome/setting-row.tsx` (`SettingRow`, `SettingActRow`), `plugins/chrome/me-profile.tsx` (`NameField`), `plugins/chrome/me-preferences.tsx` (`PreferenceRow`) |
+| A section of its own in the person's settings, its own segments in the modal route's piece, opened from a command | `plugins/commands/keys-section.tsx` (`KeysSection`, `openKeysFor`); `plugins/preferences/contract.web.ts` (`preferenceSection`) |
+| A link: each entry a plain `href` | `plugins/chrome/corner-button.tsx` (`DesktopCorner`), `plugins/chrome/app-tiles.tsx` |
 | A view's piece: `useHostedRoute`; a host mapping pieces to history | `src/things/hosted-route.ts` (`useHostedRoute`), `plugins/things/page-view.tsx` (`Shown`, `usePageStep`) |
 | `plugin(...).component`, `componentOf`, `useComponent` | `src/api/v1/web.ts` (`plugin`), `src/api/v1/web/component-tokens.ts` (`defineComponent`), `plugins/chrome/contract.web.ts` |
 | Ticks decide what is offered | `plugins/things/workspace-settings.tsx` (`Manage`: `held.can.<tick>` per row) |
-| An action's failure in the plugin's words | `plugins/chrome/sign-out.ts`, `plugins/chrome/account-menu.tsx` (`AccountItems`) |
+| An action's failure in the plugin's words | `plugins/chrome/sign-out.ts`, `plugins/chrome/me-modal-route.tsx` (Sign out in `DesktopMe`, `PhoneMe`) |
 | The viewport's form; a persisted layout on a stored page slot (`parse` for a recursive shape, `remove` for a denied target) | `plugins/layout/pane-layout.tsx` (`PaneLayout`), `plugins/layout/tree.ts`, `plugins/coding/area-grid.ts` (`Areas`, `parseAreaGrid`), `plugins/coding/session-frame.tsx` |
-| The window's title bar: items rendered where declared, shown in the chrome's bar in tree order (an inert marker each), what doesn't fit folded into ⋯ (a container per item, moved, never mounted again) | `plugins/chrome/title-bar.tsx`, `plugins/chrome/title-bar-items.tsx`, `plugins/chrome/title-bar-fold.ts`, `plugins/chrome/title-bar-more.tsx`; a screen's items `plugins/coding/main-header.tsx` (`HeaderItem`), the sidebar's control `plugins/coding/app-frame.tsx` |
+| The window's title bar: items rendered where declared, shown in the chrome's bar in tree order (an inert marker each), what doesn't fit folded into ⋯ (a container per item, moved, never mounted again) | `plugins/chrome/title-bar.tsx`, `plugins/chrome/title-bar-items.tsx`, `plugins/chrome/title-bar-fold.ts`, `plugins/chrome/title-bar-more.tsx`; an app's item, ☰ on a phone, `plugins/coding/app-frame.tsx`; a title only while the rail is out of view `plugins/coding/screen-title.tsx`; a control on every page `test/plugins/bar-hold/web.tsx`, the holds inside the bar's state `plugins/chrome/frame.tsx` (`Frame`) |
 | An app's chrome kept mounted (a drawer's `keepMounted`), each part holding what it draws; a sheet closed on widening | `plugins/coding/app-frame.tsx`, `plugins/coding/rail-sections.tsx` (`OwnLevel`, `RowLevel`: a component per open level), `plugins/coding/rail-data.tsx` (`FRAME_LEVELS`) |
 | A list sorted once per change | `plugins/coding/rail-model.ts` (`levelModel`, cached by its held level) |
 | A headless model and dumb views: the rules a pure function of plain inputs, a gathering hook, the look as component tokens over the model, named states as fixtures | `plugins/coding/rail-model.ts`, `rail-data.tsx`, `rail-view.tsx`; `plugins/coding/fixtures/`; apps.md "Built so the look can change" |
@@ -995,7 +1227,7 @@ code: "Identity").
 | A sheet stacked over a form's sheet, rendered while its own `useSheet` has it open; a token drawing its own sheet and a token a form places (the folder and file pickers, Browse) | `plugins/files/picker.tsx`, `plugins/coding/project-make.tsx` |
 | Elanor's `Dropdown` and `SearchableDropdown` as they are, a check on the chosen item (`ItemIndicator`); the lists popovers at every width; a form's group against a toolbar's parts; skeletons while loading (for a ghost trigger's text, over a field trigger); the focus handed back after a list | `plugins/providers/model-picker.tsx` (`Group`, the loading triggers, `ModelTrigger`, `LevelTrigger`, `PickModel`, `ModelRow`, `PickLevel`), `plugins/providers/contract.web.ts` (`modelOffer`), `plugins/providers/return-focus.ts` |
 | A state that keeps messages from an answer, said above the composer's field: Elanor's `Notice`, a warning without a × (no model to answer) | `plugins/providers/contract.web.ts` (`useModelNotice`), `plugins/transcript/session-composer.tsx` (`StateNotice`), `plugins/transcript/composer.tsx` (`header`) |
-| Browser tests: real visibility (a hit test); a sheet's exact moves | `plugins/chrome/test/page-sheets.test.ts` ("the account sheet leaves nothing shown or hit-testable"), `plugins/chrome/test/history-moves.test.ts` |
+| Browser tests: real visibility (a hit test); a sheet's exact moves | `plugins/chrome/test/page-sheets.test.ts` ("the apps sheet leaves nothing shown or hit-testable"), `plugins/chrome/test/history-moves.test.ts` |
 
 ## Don't copy
 

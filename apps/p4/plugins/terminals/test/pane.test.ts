@@ -1,19 +1,20 @@
 // The Terminals pane in the coding app's session frame (`terminals-pane.tsx`, `terminal-list.tsx`,
 // `terminal-footer.tsx`, `terminal-switcher.tsx`, `terminal-view.tsx`, `terminal-session.ts`; the world
-// `terminals-world.ts`): its header toggle opens it under the transcript (a step), empty at first, one New; New opens a
-// shell in the session's folder and shows it live (a step); typed text reaches the program and its echo shows; a
-// reload lands on the same terminal with its screen; a second terminal is a step, the list on the pane's edge shows both
-// and switches (a step, also pressed with the transcript focused: Back returns to the transcript), and Back returns to
-// the one before; the list's border drags it wider, kept over a reload. × kills a terminal, asking first while a job runs in it.
-// A hidden terminal that prints or ends marks its row until the person looks. After a server restart a new page shows
-// the same terminal and screen (an open page can't follow: the next server listens on another port); after an apply of
-// the plugin the open pane reconnects on a new attach socket to them. An ended terminal keeps its screen, its footer
-// says its exit code (and where it ran, the whole path as a tooltip), Start again here replaces it, × removes it. A
-// machine's Settings list its terminals, a session's name opening it in the app drawing the page, and kill one (at a
-// phone's width; the desktop's run on page stand-ins, `machine-terminals-part.stand-ins.test.tsx`). On a
-// 375 px phone a switcher at the top instead of the list, the key row above the footer, full touch targets: Ctrl from
-// the row and "c" interrupt a job, the switcher's menu kills.
-// The terminal's colours are the palette over the page's rendered text and canvas, light and dark, as the theme switches
+// `terminals-world.ts`): a pick from the "+" after Chat's tab opens it under the transcript (a step), empty at first,
+// one New; New opens a shell in the session's folder and shows it live (a step); typed text reaches the program and its
+// echo shows; a reload lands on the same terminal with its screen; a second terminal is a step, the list on the pane's
+// edge shows both and switches (a step, also pressed with the transcript focused: Back returns to the transcript), and
+// Back returns to the one before; Open terminal from the menu, the composer focused, gives the terminal's field the
+// focus; the list's border drags it wider, kept over a reload. × kills a terminal, asking
+// first while a job runs in it. A hidden terminal that prints or ends marks its row until the person looks. After a
+// server restart a new page shows the same terminal and screen (an open page can't follow: the next server listens on
+// another port); after an apply of the plugin the open pane reconnects on a new attach socket to them. An ended
+// terminal keeps its screen, its footer says its exit code (and where it ran, the whole path as a tooltip), Start again
+// here replaces it, × removes it. A machine's Settings list its terminals, a session's name opening it in the app
+// drawing the page, and kill one (at a phone's width; the desktop's run on page stand-ins,
+// `machine-terminals-part.stand-ins.test.tsx`). On a 375 px phone a switcher at the top instead of the list, the key
+// row above the footer, full touch targets: Ctrl from the row and "c" interrupt a job, the switcher's menu kills. The
+// terminal's colours are the palette over the page's rendered text and canvas, light and dark, as the theme switches
 // (an `ls` in colour). Screenshots, dark and light, go to `SHOTS`. Skipped without `P4_BROWSER_TESTS=1` and
 // `CHROMIUM_BIN`.
 
@@ -23,7 +24,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BROWSER_SKIP, DESKTOP, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
 import { address, moved, settledArea } from "../../../test/coding-area.ts";
-import { at, historyMoves, pathTo } from "../../../test/page-tools.ts";
+import { addView, at, historyMoves, pathTo } from "../../../test/page-tools.ts";
 import { terminalPalette } from "../terminal-palette.ts";
 import { colorNumber } from "../terminal-theme.ts";
 import { keptOf } from "./kept-terminals.ts";
@@ -43,6 +44,13 @@ import {
 	typeLine,
 } from "./terminals-world.ts";
 
+/** K, in DevTools' key description. */
+const KEY_K = { key: "k", code: "KeyK", windowsVirtualKeyCode: 75 };
+
+/** Ctrl and Meta, in DevTools' modifier bits: `mod` off a Mac and on one. */
+const CTRL = 2;
+const META = 4;
+
 describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 	it("opens a terminal, echoes what is typed, and reload and Back land on the terminal shown", async () => {
 		const w = await terminalsWorld(DESKTOP);
@@ -51,10 +59,10 @@ describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			await page.open(address(w.path));
 			let seen = (await historyMoves(page)).length;
 			await settledArea(page);
-			await page.browser.click(`[data-coding-side-toggle='${PANE}']`);
+			await addView(page, PANE);
 			await at(page, address(w.path, piece()));
 			await page.browser.wait(`document.querySelector("[data-terminals-empty]") !== null`);
-			seen = await moved(page, seen, ["pushState"], "the toggle opens the pane");
+			seen = await moved(page, seen, ["pushState"], "the pick opens the pane");
 			await transcriptLoaded(w);
 			assert.deepEqual(
 				await page.browser.evaluate(`(() => {
@@ -63,7 +71,7 @@ describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 					return { below: pane.top >= transcript.bottom, across: pane.left < transcript.right && pane.right > transcript.left };
 				})()`),
 				{ below: true, across: true },
-				"the pane opens under the transcript",
+				"the pane under the transcript",
 			);
 			await page.browser.wait(`document.querySelector("[data-terminals-opens-at]") !== null`);
 			assert.deepEqual(
@@ -134,7 +142,7 @@ describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			const { page } = w;
 			await page.open(address(w.path));
 			await settledArea(page);
-			await page.browser.click(`[data-coding-side-toggle='${PANE}']`);
+			await addView(page, PANE);
 			await page.browser.wait(`document.querySelector("[data-terminals-empty]") !== null`);
 			await page.browser.click("[data-terminals-new]");
 			await shownLive(w);
@@ -186,6 +194,34 @@ describe("the Terminals pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			await moved(page, seen, ["pushState"], "the row's step alone");
 			await page.browser.back();
 			await at(page, address(w.path));
+			noErrors(w);
+		} finally {
+			await w.close();
+		}
+	});
+
+	it("gives the terminal's field the focus when Open terminal from the menu shows it, the composer focused before", async () => {
+		const w = await terminalsWorld(DESKTOP);
+		try {
+			const { page } = w;
+			await page.open(address(w.path, piece()));
+			await page.browser.click("[data-terminals-new]");
+			const terminal = await shownLive(w);
+			await at(page, address(w.path, piece(terminal)));
+			await settledArea(page);
+			await page.browser.click(`[data-pane-tab="transcript"] [role="tab"]`);
+			await at(page, address(w.path));
+			await settledArea(page);
+			await page.browser.click("[data-message]");
+			await page.browser.wait(`document.activeElement?.closest("[data-message]") != null`);
+			const mod = (await page.browser.evaluate<boolean>("/Mac|iPhone|iPad/.test(navigator.platform)")) ? META : CTRL;
+			await page.browser.call("Input.dispatchKeyEvent", { type: "keyDown", ...KEY_K, modifiers: mod });
+			await page.browser.call("Input.dispatchKeyEvent", { type: "keyUp", ...KEY_K, modifiers: mod });
+			const row = `[data-command-menu] [data-command-row="Open terminal"]`;
+			await page.browser.wait(`document.querySelector(${JSON.stringify(row)}) !== null`);
+			await page.browser.click(row);
+			await at(page, address(w.path, piece(terminal)));
+			await page.browser.wait(`document.activeElement?.matches("[data-terminal-input]") === true`);
 			noErrors(w);
 		} finally {
 			await w.close();
@@ -272,7 +308,7 @@ describe("an ended terminal in the pane", { skip: BROWSER_SKIP }, () => {
 			const { page } = w;
 			await page.open(address(w.path));
 			await settledArea(page);
-			await page.browser.click(`[data-coding-side-toggle='${PANE}']`);
+			await addView(page, PANE);
 			await page.browser.click("[data-terminals-new]");
 			const first = await shownLive(w);
 			await page.browser.click("[data-terminals-new]");
@@ -462,7 +498,7 @@ describe("the Terminals pane on a phone", { skip: BROWSER_SKIP }, () => {
 			const { page } = w;
 			await page.open(address(w.path));
 			await settledArea(page);
-			await page.browser.click(`[data-coding-side-toggle='${PANE}']`);
+			await addView(page, PANE);
 			await page.browser.wait(`document.querySelector("[data-terminals-empty]") !== null`);
 			await shots(w, "terminals-empty-phone", "[data-terminals-empty]");
 			await page.browser.click("[data-terminals-new]");

@@ -1,11 +1,11 @@
 // The app as a person uses it, against a p4 from this checkout the tests start for this class (`Support/P4.swift`),
 // through XCUIAutomation: frames and elements are read through accessibility, clicks and drags are the real pointer's.
 // The page loads through the Pi's command channel and replaces the cover once the page is ready (that the app waits for
-// `ready` is pinned by PiWindowModelTests, when the page says it by
+// `ready` is pinned by PageModelTests, when the page says it by
 // `apps/p4/plugins/host-bridge/test/signed-in.test.ts`); clicks on the page's controls in the top row reach the page,
 // windowed and in full screen, in both full-screen bar modes (set at launch as a user default; in the transparent one
-// in the bar's row while the menu bar is shown, below the bar in the opaque one; with the menu bar away there is no
-// bar, the window having no toolbar, and the page's top bar is the screen's top row); the empty part of the top bar drags the window, a drag from the page's control there does not; the Edit menu is
+// in the bar's row, also while the menu bar is shown; below the bar in the opaque one, also with the menu bar away);
+// the empty part of the top bar drags the window, a drag from the page's control there does not; the Edit menu is
 // there; File > New Window opens another window showing the Pi, a window of its own also with tabs preferred; with no
 // Pi the window shows the cover, says it waits for one and, a Debug build carrying no runtime, how to start one, and
 // its covered page is out of the accessibility tree; the Pi switcher switches the window to the home's other Pi, and
@@ -13,7 +13,6 @@
 // with `xcodebuild test -testPlan UITests` or ⌘U (README "Test": it takes the screen; the Mac must be unlocked and in
 // automation mode).
 
-import AppKit
 import XCTest
 
 @MainActor
@@ -66,11 +65,11 @@ final class PiUITests: XCTestCase {
 		XCTAssertTrue(window.groups["loading"].waitForNonExistence(timeout: 60), "the page was never shown")
 	}
 
-	/// The person menu in the page's top bar: the owner, named after this Mac's user.
+	/// The account in the page's top bar: a link named after the owner, this Mac's user, that opens their settings.
 	///
 	/// p4 lays out its desktop top bar from 48rem on: a narrower window (macOS may tile it at half the screen) is
-	/// zoomed first (Astra, review round 37: the phone bar has an Account button instead).
-	private func personMenu() -> XCUIElement {
+	/// zoomed first (Astra, review round 37: the phone bar has the person's icon instead).
+	private func account() -> XCUIElement {
 		if window.frame.width < 800 {
 			app.menuBars.menuBarItems["Window"].menuItems["Zoom"].click()
 			let deadline = Date().addingTimeInterval(5)
@@ -79,13 +78,11 @@ final class PiUITests: XCTestCase {
 			}
 			XCTAssertGreaterThanOrEqual(window.frame.width, 800, "the window zoomed")
 		}
-		let menu = page.descendants(matching: .any).matching(
-			NSPredicate(
-				format: "(title ==[c] %@ OR label ==[c] %@) AND elementType == %d", NSUserName(), NSUserName(),
-				XCUIElement.ElementType.popUpButton.rawValue)
-		).firstMatch
-		XCTAssertTrue(menu.waitForExistence(timeout: 30), "no person menu")
-		return menu
+		// Its name is the person's, then what it opens (p4's chrome, `account.tsx`).
+		let account = page.links.matching(NSPredicate(format: "label ==[c] %@", "\(NSUserName()), your settings"))
+			.firstMatch
+		XCTAssertTrue(account.waitForExistence(timeout: 30), "no account in the top bar")
+		return account
 	}
 
 	/// p4's page in `window`, uncovered: the web view is out of the accessibility tree while covered, and its label is
@@ -100,13 +97,13 @@ final class PiUITests: XCTestCase {
 		origin.withOffset(CGVector(dx: element.frame.midX - window.frame.minX, dy: y)).click()
 	}
 
-	/// Whether the person menu's popup opened: it says who is signed in.
+	/// Whether the account's settings opened over the page: their navigation, named "Your settings".
 	///
-	/// Closes it again.
-	private func personMenuOpened() -> Bool {
-		let popup = page.descendants(matching: .any).matching(
-			NSPredicate(format: "label BEGINSWITH %@ OR value BEGINSWITH %@", "Signed in as", "Signed in as"))
-		let opened = popup.firstMatch.waitForExistence(timeout: 5)
+	/// Closes them again.
+	private func settingsOpened() -> Bool {
+		let settings = page.descendants(matching: .any).matching(
+			NSPredicate(format: "label == %@ OR title == %@", "Your settings", "Your settings"))
+		let opened = settings.firstMatch.waitForExistence(timeout: 5)
 		app.typeKey(.escape, modifierFlags: [])
 		return opened
 	}
@@ -135,19 +132,19 @@ final class PiUITests: XCTestCase {
 
 	func testClicksOnThePagesTopRowReachThePageWindowed() throws {
 		pageShown()
-		let menu = personMenu()
+		let menu = account()
 		// 4 points into the page's control, inside the bar's row: the page gets the click.
 		let y = menu.frame.minY - window.frame.minY + 4
 		XCTAssertLessThan(y, barHeight)
 		click(menu, atWindowY: y)
-		XCTAssertTrue(personMenuOpened())
+		XCTAssertTrue(settingsOpened())
 	}
 
 	func testTheEmptyPartOfTheTopBarDragsTheWindowAndThePagesControlsThereDoNot() throws {
 		pageShown()
-		// The top bar is complete once its person menu is there (it comes last); the page answers about the pointer
+		// The top bar is complete once its account is there (it comes last); the page answers about the pointer
 		// from then.
-		let menu = personMenu()
+		let menu = account()
 		// In the middle of the screen (the window's frame is kept between runs): no screen edge holds the drag back.
 		app.menuBars.menuBarItems["Window"].click()
 		app.menuBars.menuItems["Center"].click()
@@ -288,15 +285,14 @@ final class PiUITests: XCTestCase {
 		app.terminate()
 		launch(["-fullScreenBar", "transparent"])
 		pageShown()
-		fullScreen { menu in
-			XCTAssertLessThan(
-				menu.frame.minY - window.frame.minY, fullScreenBarHeight, "the page's top bar is the top row")
+		fullScreen { menu, barHeight in
+			XCTAssertLessThan(menu.frame.minY - window.frame.minY, barHeight, "the page's top bar is in the bar's row")
 		} revealed: { menu, barTop, barHeight in
 			// The transparent bar's row is the page's: a click there reaches the page's control under it.
 			XCTAssertGreaterThan(
 				menu.frame.maxY - window.frame.minY, barTop + barHeight / 2, "the page's control is in the bar's row")
 			click(menu, atWindowY: barTop + barHeight / 2)
-			XCTAssertTrue(personMenuOpened(), "a click in the bar's row reaches the page")
+			XCTAssertTrue(settingsOpened(), "a click in the bar's row reaches the page")
 		}
 	}
 
@@ -304,53 +300,49 @@ final class PiUITests: XCTestCase {
 		app.terminate()
 		launch(["-fullScreenBar", "opaque"])
 		pageShown()
-		fullScreen { menu in
-			// No bar with the menu bar away: the window has no toolbar, whose bar would stay.
-			XCTAssertLessThan(
-				menu.frame.minY - window.frame.minY, fullScreenBarHeight, "the page's top bar is the top row")
+		fullScreen { menu, barHeight in
+			// The bar stays with the menu bar away (astra, review round 6: it once showed only with the menu bar).
+			XCTAssertGreaterThanOrEqual(
+				menu.frame.minY - window.frame.minY, barHeight, "the page's top bar is below the bar")
 		} revealed: { menu, barTop, barHeight in
 			// p4's top bar lays itself out below the opaque bar (ERNDL-1209), and its controls get their clicks there.
 			XCTAssertGreaterThanOrEqual(
 				menu.frame.minY - window.frame.minY, barTop + barHeight, "the page's top bar is below the bar")
 			click(menu, atWindowY: menu.frame.midY - window.frame.minY)
-			XCTAssertTrue(personMenuOpened(), "a click below the opaque bar reaches the page")
+			XCTAssertTrue(settingsOpened(), "a click below the opaque bar reaches the page")
 		}
 	}
 
-	/// The bar's height in the window, measured: the app centres the window buttons in it.
+	/// The bar's height, measured in the window: AppKit centres the window buttons in it.
+	///
+	/// The same bar shows over a full-screen window, where its buttons are not in the accessibility tree.
 	private var barHeight: CGFloat {
 		2 * (window.buttons[XCUIIdentifierCloseWindow].frame.midY - window.frame.minY)
 	}
 
-	/// The height of the bar over a full-screen window: a title bar's, the window having no toolbar.
-	///
-	/// Its window buttons are not in the accessibility tree there, so it is AppKit's, not measured.
-	private var fullScreenBarHeight: CGFloat {
-		NSWindow.frameRect(forContentRect: .zero, styleMask: .titled).height
-	}
-
-	/// Puts the window in full screen, runs `away` with the page's person menu with the menu bar away (no bar then)
-	/// and checks a click on the menu, then shows the menu bar (`showBar`) and runs `revealed` with the menu, the bar's
-	/// top in the window (where the menu bar's own frame ends, 0 when the menu bar is above the window) and the bar's
-	/// height; leaves full screen.
+	/// Puts the window in full screen, runs `away` with the page's account and the bar's height (measured before)
+	/// with the menu bar away (the bar's window buttons hidden) and checks a click on the menu, then shows the menu bar
+	/// (`showBar`) and runs `revealed` with the menu, the bar's top in the window (where the menu bar's own frame ends,
+	/// 0 when the menu bar is above the window) and the bar's height; leaves full screen.
 	///
 	/// The bar's window buttons are not in the accessibility tree there; the menu bar, which they show with, says
 	/// whether they show.
-	private func fullScreen(away: (XCUIElement) -> Void, revealed: (XCUIElement, CGFloat, CGFloat) -> Void) {
+	private func fullScreen(away: (XCUIElement, CGFloat) -> Void, revealed: (XCUIElement, CGFloat, CGFloat) -> Void) {
 		let windowed = window.frame
+		let bar = barHeight
 		app.menuBars.menuItems["Enter Full Screen"].click()
 		wait(until: "in full screen") { [window] in window.exists && window.frame.height > windowed.height + 50 }
 		let appMenu = app.menuBars.menuBarItems["Pi"]
 		// The pointer in the middle: the menu bar away, the window buttons hidden.
 		window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).hover()
 		wait(until: "the menu bar away") { !appMenu.isHittable }
-		let menu = personMenu()
-		away(menu)
+		let menu = account()
+		away(menu, bar)
 		click(menu, atWindowY: menu.frame.midY - window.frame.minY)
-		XCTAssertTrue(personMenuOpened(), "a click on the page's top bar reaches the page with the menu bar away")
+		XCTAssertTrue(settingsOpened(), "a click on the page's top bar reaches the page with the menu bar away")
 		showBar(appMenu)
 		addScreenshot("full-screen-bar-shown")
-		revealed(personMenu(), app.menuBars.firstMatch.frame.maxY - window.frame.minY, fullScreenBarHeight)
+		revealed(account(), app.menuBars.firstMatch.frame.maxY - window.frame.minY, bar)
 		// `revealed` may have moved the pointer away (a click below the bar): the menu bar is hidden again.
 		showBar(appMenu)
 		app.menuBars.menuItems["Exit Full Screen"].click()

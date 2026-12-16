@@ -1,15 +1,7 @@
 // The things plugin's web facet: the page's components behind `/v1/web`'s tokens (target §18, §21) and the views of
 // persons and groups (target §10).
 
-import {
-	defineFacet,
-	GroupView,
-	type PersonId,
-	PersonView,
-	type ThingId,
-	Translations,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { defineFacet, GroupView, PersonView, Translations } from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	AddThing,
@@ -17,6 +9,7 @@ import {
 	CheckRow,
 	ChoiceRow,
 	Components,
+	ConfirmPopover,
 	ConfirmSheet,
 	componentOf,
 	ErrorLine,
@@ -40,19 +33,19 @@ import {
 	RowSheet,
 	SearchField,
 	Settings,
-	SettingsPath,
 	Share,
 	SheetFrame,
 	SwitchRow,
 	TextRow,
-	ThingTitle,
 	TitleRow,
 	ValueRow,
-	WorkspaceTitle,
 } from "@earendil-works/p4/v1/web";
 import { FromLabel, PersonName } from "@earendil-works/p4/v1/web/kit";
+import type { ComponentProps } from "react";
 import { AddThing as AddThingView } from "./add-thing.tsx";
 import { AppCannotShowView } from "./app-cannot-show.tsx";
+import { ConfirmPopover as ConfirmPopoverView } from "./confirm-popover.tsx";
+import { TargetCommands } from "./contract.web.ts";
 import { ErrorLine as ErrorLineView } from "./error-line.tsx";
 import { FromLabel as FromLabelView } from "./from-label.tsx";
 import { GroupScreen } from "./group-view.tsx";
@@ -69,11 +62,10 @@ import { PickerShell as PickerShellView } from "./picker-shell.tsx";
 import { PrivateChoice as PrivateChoiceView } from "./private-choice.tsx";
 import { ConfirmSheet as ConfirmSheetView, RowSheetView } from "./row-sheet.tsx";
 import * as rows from "./rows.tsx";
-import { SettingsPath as SettingsPathView } from "./settings-path.tsx";
 import { Settings as SettingsView } from "./settings-view.tsx";
 import { ShareRows } from "./share-rows.tsx";
 import { FramedSheet } from "./sheet-frame.tsx";
-import { ThingTitle as ThingTitleView, WorkspaceTitle as WorkspaceTitleView } from "./thing-title.tsx";
+import { TargetCommandsView, targetCommands } from "./target-commands.tsx";
 import { TitleRow as TitleRowView } from "./title-row.tsx";
 import { HereRowsView } from "./workspace-settings.tsx";
 
@@ -84,6 +76,7 @@ export default defineFacet((_host, self) => {
 		componentOf(SheetFrame, FramedSheet),
 		componentOf(RowSheet, RowSheetView),
 		componentOf(ConfirmSheet, ConfirmSheetView),
+		componentOf(ConfirmPopover, ConfirmPopoverView),
 		componentOf(Settings, SettingsView),
 		componentOf(AppCannotShow, AppCannotShowView),
 		componentOf(AddThing, AddThingView),
@@ -102,9 +95,6 @@ export default defineFacet((_host, self) => {
 		componentOf(ErrorLine, ErrorLineView),
 		componentOf(NotAvailable, NotAvailableView),
 		componentOf(PickerShell, PickerShellView),
-		componentOf(ThingTitle, ThingTitleView),
-		componentOf(WorkspaceTitle, WorkspaceTitleView),
-		componentOf(SettingsPath, SettingsPathView),
 		componentOf(TitleRow, TitleRowView),
 		componentOf(RowList, rows.RowList),
 		componentOf(RowHeading, rows.RowHeading),
@@ -118,20 +108,14 @@ export default defineFacet((_host, self) => {
 		componentOf(ActionRow, rows.ActionRow),
 		componentOf(ChoiceRow, rows.ChoiceRow),
 		componentOf(SearchField, rows.SearchField),
+		componentOf(TargetCommands, TargetCommandsView),
 	]);
 	personView(self, { id: PersonView, title: page.message("personView"), component: PersonScreen });
 	groupView(self, { id: GroupView, title: page.message("groupView"), component: GroupScreen });
+	targetCommands(self);
 });
 
-/** `Share`: the Settings faces' Share rows, without their heading (the sheet that shows them is titled Share). */
-function ShareSheetRows({
-	workspace,
-	thing,
-	here,
-}: {
-	readonly workspace: WorkspaceId;
-	readonly thing?: ThingId;
-	readonly here?: ReadonlySet<PersonId>;
-}) {
-	return <ShareRows headed={false} here={here} thing={thing} workspace={workspace} />;
+/** `Share`: the Settings faces' Share rows, without their heading. */
+function ShareSheetRows(props: ComponentProps<typeof Share>) {
+	return <ShareRows {...props} headed={false} />;
 }

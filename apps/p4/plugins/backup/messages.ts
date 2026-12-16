@@ -12,7 +12,6 @@ const CLOCK: Intl.DateTimeFormatOptions = { timeStyle: "short" };
 /** The backup plugin's messages, by key. */
 export const messages = backupPlugin.messages({
 	en: {
-		plugin: "Backup",
 		kindTitle: "Backup",
 		tickManage: "Manage",
 		enabled: "Back up this Pi",
@@ -44,7 +43,7 @@ export const messages = backupPlugin.messages({
 		radius: "Your Radius account",
 		useRadius: "Back up to your Radius account",
 		restoreTitle: "Restore a Pi",
-		restoreWhy: "Bring back one of your Pis from its backup.",
+		restoreWhy: "Restore a Pi from its backup",
 		restoreFolder: "A folder",
 		restoreOnMachine:
 			"A backup folder is on one of this Pi's machines. If it's on a machine you skipped, add that machine first.",

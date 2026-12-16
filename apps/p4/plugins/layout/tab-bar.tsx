@@ -1,19 +1,35 @@
 // A tab group's band from 48rem (`pane-splits.tsx`): Elanor's tabs, one per pane, a group of one pane too, drawn as a
-// code editor's view tabs (the look in `tab-bar.module.css`). Each tab is its pane's icon (`Pane.Icon`, if it has
-// one), its title (in italics while the group's pending tab, `PaneGroup.pending`: a double-click keeps it, `onKeep`),
-// its dot while unseen
-// (`Pane.unseen`) and its × (Elanor's icon button) where the person may close it; the tab in use is the one the group
-// shows. A press on a tab shows its pane and makes it the focus (also a press on
-// the tab in use of a group not focused); a tab is dragged to reorder, move or split (its drag begins here), and a
-// tab dropped on the band joins the group at the insertion mark. Closing: the ×, a middle click, the tab's context
-// menu, or the band's ⋯ (Elanor's menu, the same items for the tab in use, reachable by keyboard and touch): Close,
-// and with more than one tab Close others, Close to the right, Close all. A band wider than its group scrolls, with
-// "+n" listing the tabs out of sight (Elanor's menu) to show one. Closing asks the host (`onClose`), which closes them
-// and moves the history; the menus close when the page traverses (`usePopup`).
+// code editor's view tabs (the look in `tab-bar.module.css`). Each tab is its pane's icon (`Pane.Icon`, if it has one),
+// its title (in italics while the group's pending tab, `PaneGroup.pending`: a double-click keeps it, `onKeep`), its dot
+// while unseen (`Pane.unseen`) and its × (Elanor's icon button) where the person may close it; the tab in use is the
+// one the group shows. A press on a tab shows its pane and makes it the focus (also a press on the tab in use of a
+// group not focused); a tab is dragged to reorder, move or split (its drag begins here), and a tab dropped on the band
+// joins the group at the insertion mark. Closing: the ×, a middle click, the tab's context menu, or the band's ⋯
+// (Elanor's menu, the same items for the tab in use, reachable by keyboard and touch): Close, and with more than one
+// tab Close others, Close to the right, Close all. A band wider than its group scrolls, with "+n" listing the tabs out
+// of sight (Elanor's menu) to show one. Right after the tabs, kept in sight however many there are, what the host shows
+// at the group's end (`PaneLayoutProps.groupEnd`: a "+" adding a view). Closing asks the host (`onClose`), which closes
+// them and moves the history; the menus close when the page traverses (`usePopup`).
 
-import { Button, ContextMenu, IconButton, Menu, Tabs } from "@earendil-works/elanor-react";
-import { CloseIcon, ExpandMoreIcon, MoreHorizIcon, useMessages, usePopup } from "@earendil-works/p4/v1/web";
-import { Fragment, type PointerEvent as ReactPointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Button, IconButton, Tabs } from "@earendil-works/elanor-react";
+import {
+	CloseIcon,
+	ContextMenu,
+	ExpandMoreIcon,
+	Menu,
+	MoreHorizIcon,
+	useMessages,
+	usePopup,
+} from "@earendil-works/p4/v1/web";
+import {
+	Fragment,
+	type ReactNode,
+	type PointerEvent as ReactPointerEvent,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import type { Pane } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import styles from "./tab-bar.module.css";
@@ -33,10 +49,23 @@ export type TabBarProps = {
 	readonly onClose: (panes: readonly PaneId[]) => void;
 	readonly onKeep: (pane: PaneId) => void;
 	readonly onDrag: (pane: PaneId, event: ReactPointerEvent) => void;
+	/** What the host shows right after the tabs (`PaneLayoutProps.groupEnd`). */
+	readonly end: ReactNode;
 };
 
 /** A group's band (see the file's head). */
-export function TabBar({ group, panes, inUse, focused, insertBefore, onShow, onClose, onKeep, onDrag }: TabBarProps) {
+export function TabBar({
+	group,
+	panes,
+	inUse,
+	focused,
+	insertBefore,
+	onShow,
+	onClose,
+	onKeep,
+	onDrag,
+	end,
+}: TabBarProps) {
 	const { t } = useMessages(messages);
 	const scroller = useRef<HTMLDivElement>(null);
 	// The tabs drawn: the group's whose panes the host supplies (one array while both stay: the band renders on every
@@ -79,6 +108,11 @@ export function TabBar({ group, panes, inUse, focused, insertBefore, onShow, onC
 					</Tabs.List>
 				</div>
 			</Tabs.Root>
+			{end === undefined || end === null ? null : (
+				<span className={styles.end} data-pane-group-end="">
+					{end}
+				</span>
+			)}
 			{hidden.length === 0 ? null : <HiddenTabs hidden={hidden} onShow={onShow} />}
 			{lastClosable === -1 || active === -1 ? null : (
 				<GroupMenu
@@ -126,7 +160,7 @@ function PaneTab({
 	const popup = usePopup();
 	const tab = panes.get(pane)!;
 	return (
-		<ContextMenu.Root {...popup}>
+		<ContextMenu.Root popup={popup}>
 			<ContextMenu.Trigger
 				render={
 					<span
@@ -213,7 +247,7 @@ function GroupMenu(props: {
 	const popup = usePopup();
 	const { pane, index, shown, panes, closesRight, onClose } = props;
 	return (
-		<Menu.Root {...popup}>
+		<Menu.Root popup={popup}>
 			<Menu.Trigger
 				render={
 					<IconButton aria-label={t("groupMenu")} className={styles.menu} data-pane-group-menu="">
@@ -287,7 +321,7 @@ function HiddenTabs(props: { readonly hidden: readonly Pane[]; readonly onShow: 
 	const popup = usePopup();
 	const { hidden } = props;
 	return (
-		<Menu.Root {...popup}>
+		<Menu.Root popup={popup}>
 			<Menu.Trigger
 				render={
 					<Button

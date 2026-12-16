@@ -1,13 +1,14 @@
-// The window's page of a Pi (PiPage.swift) in a real window showing a stand-in Pi (its root the bridge's shared
-// stand-in page, which says `ready` itself), through the app's dispatch: the page is an accessibility target while it
-// is shown, and not while the cover is up (a `hello` in another version), as it is no target for the pointer then; once
-// it is shown again, it is one again. No key down, modifier or key release made while the page is covered reaches it,
-// also after it focused a field and with another web view (another data store's, as a docked Web Inspector's) first in
-// the window; the keys before and after do. The cover (WindowCover.swift) is drawn in the page's light or dark
-// preference. Each page is given its Pi through a directory of its own, listing the stand-in Pi, not through anything
-// the process shares (two tests setting a user default at once would overwrite each other's); in `OnScreen`, as the
-// real windows take the keyboard and the accessibility client's attention. A page passes the directory's refreshPis on
-// to its model, which asks it when the page's Pi does not answer. Only the default Pi's page gets the app's start.
+// The window's page of a Pi (PiPage.swift) in a real window showing a stand-in Pi (the test answers for the page's
+// bridge: `ready`, so nothing waits for WebKit to paint), through the app's dispatch: the page is an accessibility
+// target while it is shown, and not while the cover is up (a `hello` in another version), as it is no target for the
+// pointer then; once it is shown again, it is one again. No key down, modifier or key release made while the page is
+// covered reaches it, also after it focused a field and with another web view (another data store's, as a docked Web
+// Inspector's) first in the window; the keys before and after do. The cover (WindowCover.swift) is drawn in the page's
+// light or dark preference. Each page is given its Pi through a directory of its own, listing the stand-in Pi, not
+// through anything the process shares (two tests setting a user default at once would overwrite each other's); in
+// `OnScreen`, as the real windows take the keyboard and the accessibility client's attention. A page passes the
+// directory's refreshPis on to its model, which asks it when the page's Pi does not answer. Only the default Pi's page
+// gets the app's start.
 
 import AppKit
 import Foundation
@@ -40,7 +41,7 @@ extension OnScreen {
 		///
 		/// Then the Pi's data store is removed.
 		private func showing(_ body: @MainActor (NSWindow, NSView, WKWebView) async throws -> Void) async throws {
-			let pi = try TestPi(standInRoot: true)
+			let pi = try TestPi()
 			defer { pi.close() }
 			var failure: (any Error)?
 			do { try await inWindow(pi, body) } catch { failure = error }
@@ -74,8 +75,11 @@ extension OnScreen {
 			}
 			try await until("the page's web view is in the window") { host.anyWebView != nil }
 			let page = try #require(host.anyWebView)
-			try page.drawWhileOccluded()
-			try await until("the page shown") { page.url?.port == pi.port && hit(host, page) }
+			try await until("the page shown") {
+				// Its document says `ready` to whatever the app said last, as a page's bridge does.
+				if page.url?.port == pi.port { _ = try await page.evaluateJavaScript(ready) }
+				return hit(host, page)
+			}
 			try await body(window, host, page)
 		}
 
@@ -89,10 +93,19 @@ extension OnScreen {
 		private let otherVersion =
 			"window.webkit.messageHandlers.piHost.postMessage({ kind: 'hello', version: 2 }); true;"
 
-		/// A `hello` in the app's version: the app answers it, and the stand-in's bridge says `ready`.
-		private let appsVersion =
+		/// The page says `ready` with the largest number there is: it counts for any `hello` the window waits for.
+		private let ready =
 			"window.webkit.messageHandlers.piHost.postMessage("
-			+ "{ kind: 'hello', version: 1, appearance: 'system' }); true;"
+			+ "{ kind: 'ready', version: 1, sequence: \(Self.readyForAny) }); true;"
+
+		/// A `hello` in the app's version: the app answers it, and the page says `ready` to that.
+		private let appsVersion =
+			"window.webkit.messageHandlers.piHost.postMessage({ kind: 'hello', version: 1, appearance: 'system' });"
+			+ "window.webkit.messageHandlers.piHost.postMessage({ kind: 'ready', version: 1, sequence: \(Self.readyForAny) });"
+			+ "true;"
+
+		/// The largest number there is: a `ready` with it counts for any `hello` the window waits for.
+		private static let readyForAny = (1 << 53) - 1
 
 		@Test func aCoveredPageLeavesTheAccessibilityTreeUntilShownAgain() async throws {
 			// Astra, review round 19: a screen reader was offered a document the window did not show.
@@ -202,7 +215,7 @@ extension OnScreen {
 		}
 
 		@Test func aPageAsksTheDirectoryThroughItsModelWhenItsPiDoesNotAnswer() async throws {
-			// That it asks once per wait is PiWindowModelTests'.
+			// That it asks once per wait is PageModelTests'.
 			let folder = try temporaryDirectory()
 			defer { try? FileManager.default.removeItem(at: folder) }
 			let source = StandInSource(

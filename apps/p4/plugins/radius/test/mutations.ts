@@ -2,9 +2,9 @@
 // in and turning models on or off are an owner's; a deletion of a kept thing refused leaves the switch on, one that
 // didn't finish is tried again, and version 1's provider over the sign-in (made, or its make interrupted) goes for
 // Radius's models; a start keeps only the selected credential's secret, pi-ai's Radius provider is made once per
-// object, and Radius's models read nothing while signed out. Only OAuth signs the Pi in. A refresh for another
-// principal or organization asks for a sign-in again, an old access's tokens are refused, and a new choice or the
-// object's end stops the commands' sign-in. The machines: nobody makes one by hand, the sync makes a machine Radius
+// object, and Radius's models are checked by nothing while the Pi must sign in again. Only OAuth signs the Pi in. A
+// refresh for another principal or organization asks for a sign-in again, an old access's tokens are refused, and a
+// new choice or the object's end stops the commands' sign-in. The machines: nobody makes one by hand, the sync makes a machine Radius
 // lists, deletes one removed there, follows a rename unless renamed in Pi, changes nothing with the sync off, leaves
 // another organization's machines, remembers a hand delete until an owner adds it back (only a machine Radius lists),
 // syncs at once after an enrollment, a removal and the switch turned on, keeps what it knows across a reload; the
@@ -24,7 +24,7 @@
 // tag makes a forward its, opening a port forwarded already changes that forward, an agent without the feature can't
 // forward. The channel, revocation and end-to-end cases need a pi-env daemon (`P4_PI_ENV_DAEMONS` in a copy, which has
 // no cargo build).
-// Run by hand (through `heavy.sh test`), not by `npm test`:
+// Run by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/radius/test/mutations.ts
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -45,6 +45,23 @@ const MACHINE_FORWARDS = [`${R}/test/machine-forwards.test.ts`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
+	{
+		rule: "the connecting account does not keep an enrolled group membership",
+		file: `${R}/organization-roster.ts`,
+		find: "\t\tif (member.user_id === access.principal) continue;\n",
+		replace: "",
+		tests: [`${R}/test/roster-sync.test.ts`],
+		fails: "the connecting account does not keep a roster group's access",
+	},
+	{
+		rule: "an empty group list cannot revoke grants when membership validation fails",
+		file: `${R}/roster-sync.ts`,
+		find: '\t\tif (roster.memberships === null) throw new Error("Invalid Radius group memberships");\n\t\tconst groups = await readGroups(access, bearer, roster.memberships, connected);',
+		replace:
+			'\t\tconst groups = await readGroups(access, bearer, roster.memberships ?? [], connected);\n\t\tif (roster.memberships === null && groups.length !== 0) throw new Error("Invalid Radius group memberships");',
+		tests: [`${R}/test/roster-sync.test.ts`],
+		fails: "the group grant itself stays",
+	},
 	{
 		rule: "signing the Pi in is an owner's",
 		file: `${R}/account.ts`,
@@ -118,12 +135,14 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "no provider made for five reads",
 	},
 	{
-		rule: "Radius's models read nothing while the Pi isn't signed in",
+		// Without the pause the schedule is never woken by the sign-in's changes: the check due once the Pi is usable
+		// again never comes, and the case's wait for it is what a timed-out case prints.
+		rule: "the schedule pauses while the Pi must sign in again",
 		file: `${R}/radius-models.ts`,
-		find: 'if (read.value.kind === "read" || login.account.value.status !== "signedIn") return;',
-		replace: 'if (read.value.kind === "read") return;',
-		tests: [`${R}/test/provider-sync.test.ts`],
-		fails: "nothing read while signed out",
+		find: 'self.on(login.account, async ({ value }) => gateway.usable(value.status === "signedIn"));',
+		replace: "self.on(login.account, async () => gateway.usable(true));",
+		tests: [`${R}/test/gateway-models.test.ts`],
+		fails: "checked once usable",
 	},
 	{
 		rule: "sign-out supersedes a pending identity check",

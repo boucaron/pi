@@ -16,6 +16,7 @@ import {
 	forbidden,
 	invalid,
 	isChordError,
+	type JsonValue,
 	NO_TIME,
 	type P4Principal,
 	type Reference,
@@ -35,7 +36,14 @@ import {
 	WorkspaceKindOf,
 } from "@earendil-works/p4/v1/server";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
-import { type FrameRow, type VersionRow, type WidgetErrors, WidgetId, WidgetKind } from "./contract.ts";
+import {
+	type FrameRow,
+	type PresentRow,
+	type VersionRow,
+	type WidgetErrors,
+	WidgetId,
+	WidgetKind,
+} from "./contract.ts";
 import { framedPage, frameHeaders } from "./frame.ts";
 import { OpenFrames, serveOpenFrames } from "./frames.ts";
 import { messages } from "./messages.ts";
@@ -59,9 +67,14 @@ export default defineFacet((host) => {
 			const given = self.get(Gives, { workspace, callerKey: callerKeyOf(caller) }).answers;
 			const place = self.get(WorkspaceKindOf, { workspace }).kind;
 			const runtime = self.registry(ServerRuntime);
+			// Pinned while the widget's object lives: every holder gets its changes as Chord's deltas.
+			const state = store.states.at(thing);
 			return {
 				newest: () => newest,
+				widgetState: () => state,
+				changeState: ({ ops }, ctx) => store.changeState({ widget: thing, ops }, ctx),
 				frames: () => self.derive([hub.byWidget], ([by]) => by[thing] ?? NO_FRAMES),
+				present: () => presentOf(self, hub, thing),
 				run: (args, ctx) => hub.run({ widget: thing, ...args }, ctx),
 				send: (args, ctx) => sent({ host: runtime.value.host, workspace, widget: thing, given, place }, args, ctx),
 				errors: () => errorsOf(self, store, thing, newest),
@@ -103,13 +116,54 @@ export default defineFacet((host) => {
 		making: async ({ thing, input }, ctx) => {
 			await (await ctx.get(WidgetsStore, {})).write({ widget: thing, html: input.html }, ctx);
 		},
-		/** Its versions and errors go with it. The things layer may run this again; `clear` is safe to repeat. */
+		/** Its versions, errors and state go with it. The things layer may run this again; `clear` is safe to repeat. */
 		deleted: async (thing, ctx) => {
 			await (await ctx.get(WidgetsStore, {})).clear({ widget: thing }, ctx);
 		},
 	});
 	serveFrames(host);
 });
+
+/** Nobody: a widget's `present` while none of its frames is listed. */
+const NO_ONE: PresentRow[] = [];
+
+/** No live values: a widget's while none of its frames set one. */
+const NO_VALUES: Readonly<Record<string, JsonValue>> = {};
+
+/**
+ * Who has `widget` open with their live values (`pi.presence`): its listed frames (`frames`' rows) each with the value it
+ * set last, `null` for none. The rows are made again only when the widget's own frames or values change: another
+ * widget's leave both objects as they were.
+ */
+function presentOf(
+	self: Self<P4Principal>,
+	hub: Reference<typeof OpenFrames>,
+	widget: WidgetId,
+): Watchable<PresentRow[]> {
+	let frames: readonly FrameRow[] | undefined;
+	let values: Readonly<Record<string, JsonValue>> | undefined;
+	let rows = NO_ONE;
+	return self.derive([hub.byWidget, hub.values], ([byWidget, byValues]) => {
+		const own = byWidget[widget] ?? NO_FRAMES;
+		const set = Object.hasOwn(byValues, widget) ? byValues[widget]! : NO_VALUES;
+		if (own === frames && set === values) return rows;
+		frames = own;
+		values = set;
+		rows =
+			own.length === 0
+				? NO_ONE
+				: own.map(({ frame, by, name, version, since, visible }) => ({
+						frame,
+						by,
+						name,
+						version,
+						since,
+						visible,
+						value: Object.hasOwn(set, frame) ? set[frame]! : null,
+					}));
+		return rows;
+	});
+}
 
 /** The refusal of a version the widget doesn't have, as the store words it. */
 function missing(widget: WidgetId, version: number): never {

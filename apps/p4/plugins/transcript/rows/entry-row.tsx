@@ -3,11 +3,11 @@
 // bubble, sender line and time the transcript's, by its author, its body the renderer's. Its data is typed by its
 // entry kind and never checked here.
 
-import { epochOf, type JsonValue } from "@earendil-works/p4/v1";
+import type { JsonValue } from "@earendil-works/p4/v1";
 import { drawnInput } from "@earendil-works/p4/v1/harness";
 import { type EntryRecord, useRegistry } from "@earendil-works/p4/v1/web";
 import { type ReactNode, use, useMemo } from "react";
-import { contentOf, imagesOf, textOf } from "../content.ts";
+import { contentOf, imagesOf, sentAtOf, textOf } from "../content.ts";
 import { type EntryRendererEntry, EntryRenderers } from "../contract.web.ts";
 import { SendersContext, SOMEONE, senderOf } from "../senders.ts";
 import { useTranscript } from "../transcript-context.ts";
@@ -15,7 +15,7 @@ import { Images } from "./images.tsx";
 import { UserMessage, UserRow } from "./user-row.tsx";
 
 /** An entry of another plugin's kind. */
-export function EntryRow({ entry }: { readonly entry: EntryRecord }) {
+export function EntryRow({ entry, expand }: { readonly entry: EntryRecord; readonly expand?: object | undefined }) {
 	const renderers = useRegistry(EntryRenderers);
 	const { session, conversation } = useTranscript();
 	const senders = use(SendersContext);
@@ -23,14 +23,13 @@ export function EntryRow({ entry }: { readonly entry: EntryRecord }) {
 	const drawn = drawnInput(entry);
 	if (drawn !== undefined) {
 		// A drawn input whose plugin draws nothing (gone, not installed): its words, as a person's message is drawn.
-		if (Render === undefined) return <UserRow entry={entry} />;
-		const timestamp = (entry.model?.[0] as { timestamp?: number } | undefined)?.timestamp;
+		if (Render === undefined) return <UserRow entry={entry} expand={expand} />;
 		return (
 			<div data-transcript-entry={entry.kind}>
 				<UserMessage
 					body={<DrawnBody committed={entry} data={drawn.data} kind={entry.kind} Render={Render} />}
 					sender={senderOf(drawn.author, senders)}
-					sentAt={timestamp === undefined ? undefined : epochOf(timestamp)}
+					sentAt={sentAtOf(entry)}
 					text=""
 				/>
 			</div>
@@ -46,7 +45,14 @@ export function EntryRow({ entry }: { readonly entry: EntryRecord }) {
 	}
 	if (entry.model === undefined) return null;
 	const content = contentOf(entry);
-	return <UserMessage sender={SOMEONE} text={textOf(content)} images={<Images images={imagesOf(content)} />} />;
+	return (
+		<UserMessage
+			sender={SOMEONE}
+			text={textOf(content)}
+			images={<Images images={imagesOf(content)} />}
+			expand={expand}
+		/>
+	);
 }
 
 /** An entry as a renderer gets it: its kind and its data (JSON as Durable stores it). */

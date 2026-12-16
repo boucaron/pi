@@ -1,13 +1,12 @@
 // The rail's views (`rail-view.tsx`, `rail-row-view.tsx`, `rail-menu.tsx`, `rail-dialogs.tsx`) in the coding app on
 // page stand-ins (`coding-stand-ins.tsx`), with the exact history moves of each step: a place's Settings from its ⋯ in
-// one step; a project's + with Session opening the start screen there, Back returning; one header row (+ New alone, no
-// rail menu), no headings, each session once, sessions then places then things (on by the rail foot's things switch);
+// one step; a place's and a session's row dragged as their mentions, with their address; a project's + with Session opening the start screen there, Back returning; search and then + New (no rail
+// menu), no headings, each session once, sessions then places then things (on by the rail foot's things switch);
 // + New opens the add sheet at once (Recommended first), Back closes it; a place opening with another app: its icon
 // labelled, a click on it leaves the coding app for that app in one step, Back returns, a session below it stays in the
 // coding app with no "Open in" in its ⋯, its link by id at once and its mark once its own facts are in; a level's
-// older sessions behind "N older", a fold line that opens them below it and folds them again, opening by itself when
-// the selection moves into them, a person's close winning until the selection leaves and comes back; a plugin's
-// section, its rows open and have their menus, the main area's gear opens the Settings face and Back returns; a
+// sessions all shown, newest first; archiving the shown session opens the one below it in place; a plugin's
+// section, its rows open and have their menus, a row menu's Settings opens the Settings face and Back returns; a
 // plugin's thing rows and sessions below a folded place have their menus, Hide on a shown override thing with things
 // off; a plugin's thing in a folded session linked as the rail knows it; a folded session renamed from its menu; a
 // redesign replacing `RailView` with `replaces`. The rest in a browser on the real server: `rail-view.test.ts`
@@ -16,13 +15,16 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { mentionPart, WorkspaceMention } from "@earendil-works/p4/v1/mentions";
+import { SessionMention, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { DESKTOP, ids, PHONE, Place, type Viewport } from "@earendil-works/p4/v1/testing";
 import type { PageStandIns } from "@earendil-works/p4/v1/testing/page";
 import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
-import { waitFor } from "@testing-library/dom";
+import { droppedMentions } from "@earendil-works/p4/v1/web/mentions";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { agentOf } from "../../../test/agent-stand-in.ts";
 import { at, codingStandIns, LOOSE, P3, PI, sessionPlace } from "../../../test/coding-stand-ins.tsx";
+import { dragData } from "../../../test/drag-data.ts";
 import { pathTo } from "../../../test/page-tools.ts";
 import codingDeepPins from "../../../test/plugins/coding-deep-pins/web.tsx";
 import codingPins from "../../../test/plugins/coding-pins/web.tsx";
@@ -63,6 +65,26 @@ describe("the rail", () => {
 		);
 		assert.deepEqual(page.errors, []);
 	});
+
+	it("drags a place's row as its workspace mention, a session's as its session mention, with the row's address (desktop)", async () => {
+		page = await codingStandIns({ address: at([PI]), viewport: DESKTOP, builtIns: ["sessions"] }, context);
+		const dragged = async (selector: string) => {
+			const data = dragData();
+			fireEvent.dragStart(await present(selector), { dataTransfer: data });
+			return { data, dropped: droppedMentions(data as DataTransfer) };
+		};
+		const place = await dragged(`[data-coding-row='${P3}']`);
+		assert.deepEqual(place.dropped, {
+			from: P3,
+			mentions: [mentionPart(WorkspaceMention, { workspace: P3 }, "p3")],
+		});
+		const address = new URL(document.querySelector<HTMLAnchorElement>(`[data-coding-row='${P3}']`)!.href).href;
+		assert.equal(place.data.getData("text/uri-list"), address);
+		assert.equal(place.data.getData("text/plain"), address);
+		const session = await dragged(`[data-coding-row='${LOOSE}']`);
+		assert.deepEqual(session.dropped?.mentions, [mentionPart(SessionMention, { session: LOOSE }, "Loose ends")]);
+		assert.deepEqual(page.errors, []);
+	});
 });
 
 /** On a phone, opens the rail's drawer with ☰ (a desktop's rail shows already). */
@@ -85,24 +107,25 @@ for (const viewport of [DESKTOP, PHONE]) {
 	const form = viewport.phone ? "phone" : "desktop";
 
 	describe(`the rail (${form})`, () => {
-		it(`starts a session with a project's +: its start screen there, Back to where the person was (${form})`, async () => {
+		it(`starts a session from a project's ⋯ New…: its start screen there, Back to where the person was (${form})`, async () => {
 			const start = at([PI, LOOSE]);
 			page = await codingStandIns({ address: start, viewport }, context);
 			await present(`[data-coding-session='${LOOSE}']`);
 			await openRail(page, viewport);
-			const before = page.log.moves.length;
-			await page.user.click(await present(`[data-coding-item='${P3}'] [data-coding-row-new]`));
+			// No "+" on a row: New… is the row menu's.
+			assert.ok(document.querySelector("[data-coding-row-new]") === null, "no row +");
+			await page.user.click(await present(`[data-coding-item='${P3}'] [data-coding-more]`));
+			await page.user.click(await present("[data-coding-action='pi.coding.new']"));
 			// The add sheet at the project, Session first; a pick of it opens the start screen there (no make step).
 			await page.user.click(await present('[data-things-recommended] [data-things-make="pi.sessions.session"]'));
 			await present("[data-coding-start-composer]");
 			await waitFor(() => assert.ok(document.querySelector("[data-things-add-thing]") === null, "the sheet closed"));
 			assert.equal(document.querySelector("[data-coding-where]")?.textContent, "p3");
-			// The sheet's entry (a desktop's push; a phone's sheet takes the drawer's), replaced by the start screen.
-			const sheet = viewport.phone ? [] : [{ kind: "push", to: start }];
-			assert.deepEqual(page.log.moves.slice(before), [
-				...sheet,
-				{ kind: "replace", to: pathTo([PI, LOOSE], `/-/~new/${P3}?app=pi.coding.app`) },
-			]);
+			// The sheet's entry replaced by the start screen.
+			assert.deepEqual(page.log.moves.at(-1), {
+				kind: "replace",
+				to: pathTo([PI, LOOSE], `/-/~new/${P3}?app=pi.coding.app`),
+			});
 			page.back();
 			await waitFor(() => assert.equal(page!.history.url, start));
 			await waitFor(() => assert.ok(document.querySelector("[data-things-add-thing]") === null, "no sheet"));
@@ -110,7 +133,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 		});
 
 		// Mario, 2026-12-08: the rail was four rows of chrome, headings, Active repeating the session, a tree-hide button.
-		it(`draws + New alone on top, no headings, each session once; the foot's switch shows things (${form})`, async () => {
+		it(`draws search above + New and its ⋯, no headings, each session once; the foot's switch shows things (${form})`, async () => {
 			page = await codingStandIns(
 				{
 					address: at([PI, LOOSE]),
@@ -125,14 +148,15 @@ for (const viewport of [DESKTOP, PHONE]) {
 				? "[data-coding-drawer] [data-coding-rail]"
 				: "[data-coding-sidebar] [data-coding-rail]";
 			await present(`${rail} [data-coding-row='${P3}']`);
-			// One row: + New alone (no rail menu); nothing else above the rows.
-			const top = document.querySelector(rail)!;
+			await present(`${rail} input[aria-label="Search messages"]`);
+			// With search blank, + New and its ⋯ share one row above the sections.
+			const top = document.querySelector(`${rail} [data-coding-browse]`)!;
 			assert.deepEqual(
 				[...top.children].map((e) => e.tagName + ((e as HTMLElement).dataset.codingSection ?? "")),
 				["DIV", "SECTIONpi.coding.places"],
 			);
 			assert.ok(document.querySelector(`${rail} > div [data-coding-new]`) !== null, "+ New on top");
-			assert.equal(top.firstElementChild?.children.length, 1, "+ New alone");
+			assert.equal(top.firstElementChild?.children.length, 2, "+ New and its ⋯ alone");
 			assert.ok(document.querySelector(`${rail} h3`) === null, "no headings");
 			// The session once (no Active repeating it), before the place.
 			assert.equal(document.querySelectorAll(`${rail} [data-coding-row='${LOOSE}']`).length, 1);
@@ -149,19 +173,49 @@ for (const viewport of [DESKTOP, PHONE]) {
 			assert.deepEqual(page.errors, []);
 		});
 
-		it(`opens the add sheet from + New at Recommended; Back closes it (${form})`, async () => {
+		it(`opens the start screen at the root from + New; Back returns (${form})`, async () => {
+			const start = at([PI, LOOSE]);
+			page = await codingStandIns({ address: start, viewport }, context);
+			await present(`[data-coding-session='${LOOSE}']`);
+			await openRail(page, viewport);
+			await page.user.click(await present(`[data-coding-rail='${PI}'] > div [data-coding-new]`));
+			await present("[data-coding-start-composer]");
+			assert.ok(document.querySelector("[data-things-add-thing]") === null, "no add sheet");
+			assert.equal(page.history.url, pathTo([PI, LOOSE], `/-/~new/${PI}?app=pi.coding.app`));
+			page.back();
+			await waitFor(() => assert.equal(page!.history.url, start));
+			assert.deepEqual(page.errors, []);
+		});
+
+		it(`lists the recommended kinds and New thing… in + New's ⋯; New thing… opens the add sheet, Back closes it (${form})`, async () => {
 			const start = at([PI]);
 			page = await codingStandIns({ address: start, viewport }, context);
 			await openRail(page, viewport);
-			const before = page.log.moves.length;
-			await page.user.click(await present(`[data-coding-rail='${PI}'] > div [data-coding-new]`));
-			// The sheet at once: Recommended first.
+			await page.user.click(await present(`[data-coding-rail='${PI}'] > div [data-coding-new-more]`));
+			await present("[data-coding-new-menu] [data-coding-new-entry='any']");
+			// Recommended at Pi in the coding app, as the reader may make them, then New thing… last.
+			assert.deepEqual(
+				[...document.querySelectorAll<HTMLElement>("[data-coding-new-menu] [data-coding-new-entry]")].map(
+					(e) => e.dataset.codingNewEntry,
+				),
+				["pi.sessions.session", "pi.coding.project", "any"],
+			);
+			await page.user.click(await present("[data-coding-new-menu] [data-coding-new-entry='any']"));
 			await present(`[data-things-add-thing='${PI}'] [data-things-recommended]`);
-			// A desktop's sheet is one entry; a phone's takes the drawer's.
-			assert.deepEqual(page.log.moves.slice(before), viewport.phone ? [] : [{ kind: "push", to: start }]);
 			page.back();
 			await waitFor(() => assert.ok(document.querySelector("[data-things-add-thing]") === null, "closed"));
 			assert.equal(page.history.url, start);
+			assert.deepEqual(page.errors, []);
+		});
+
+		it(`starts a session from + New's ⋯ New Session (${form})`, async () => {
+			page = await codingStandIns({ address: at([PI]), viewport }, context);
+			await openRail(page, viewport);
+			await page.user.click(await present(`[data-coding-rail='${PI}'] > div [data-coding-new-more]`));
+			await page.user.click(await present("[data-coding-new-menu] [data-coding-new-entry='pi.sessions.session']"));
+			await present("[data-coding-start-composer]");
+			await waitFor(() => assert.ok(document.querySelector("[data-coding-new-menu]") === null, "the menu closed"));
+			assert.equal(page.history.url, pathTo([PI], `/-/~new/${PI}?app=pi.coding.app`));
 			assert.deepEqual(page.errors, []);
 		});
 	});
@@ -221,63 +275,52 @@ describe("a place opening with another app in the rail", () => {
 /** Six sessions in Pi, newest first, after which Loose ends (never touched) is the oldest. */
 const NEWER = [1, 2, 3, 4, 5, 6].map((n) => ids.session(`s${n}`));
 
-/** The rail at `address` with `NEWER` in Pi: the newest five shown, then "2 older" (s6 and Loose ends). */
-function withOlder(address: string): Promise<PageStandIns> {
-	const inPi = NEWER.map((session, i) => ({
-		...sessionPlace(session, `S${i + 1}`),
-		facts: { touchedAt: ids.epochMs(100 - i) },
-	}));
-	return codingStandIns({ address, viewport: DESKTOP, inPi }, context);
-}
-
-/** Pi's own lines in order: each item's id, the older fold as "older". */
+/** Pi's own items in order, by id. */
 const linesAtPi = () =>
-	[
-		...document.querySelectorAll<HTMLElement>(
-			`[data-coding-level='${PI}'] :is([data-coding-item], [data-coding-older])`,
-		),
-	]
+	[...document.querySelectorAll<HTMLElement>(`[data-coding-level='${PI}'] [data-coding-item]`)]
 		.filter((e) => e.parentElement?.closest<HTMLElement>("[data-coding-level]")?.dataset.codingLevel === PI)
-		.map((e) => e.dataset.codingItem ?? "older");
+		.map((e) => e.dataset.codingItem);
 
-/** Pi's older fold, once it stands `open`. */
-const olderFold = (open: boolean) =>
-	present(`[data-coding-level='${PI}'] [data-coding-older='2'][aria-expanded='${open}']`);
-
-// Armin, 2026-12-15: "N older" opened once and could never fold again, unlike the Archive below it.
-describe("a level's older sessions", () => {
-	it("fold behind a line after the newest five, which opens them below it and folds them again (desktop)", async () => {
-		page = await withOlder(at([PI, NEWER[0]!]));
-		const [s1, s2, s3, s4, s5, s6] = NEWER;
-		await olderFold(false);
-		assert.equal(document.querySelector("[data-coding-older-name]")?.textContent, "2 older");
-		assert.deepEqual(linesAtPi(), [s1, s2, s3, s4, s5, "older", P3]);
-		await page.user.click(await olderFold(false));
-		await olderFold(true);
-		assert.deepEqual(linesAtPi(), [s1, s2, s3, s4, s5, "older", s6, LOOSE, P3]);
-		// Its name folds too, as a group of things' does.
-		await page.user.click(await present("[data-coding-older-name]"));
-		await olderFold(false);
-		assert.deepEqual(linesAtPi(), [s1, s2, s3, s4, s5, "older", P3]);
+describe("a level's sessions", () => {
+	it("show every one, newest first, then the level's places: none folded away (desktop)", async () => {
+		const inPi = NEWER.map((session, i) => ({
+			...sessionPlace(session, `S${i + 1}`),
+			facts: { touchedAt: ids.epochMs(100 - i) },
+		}));
+		page = await codingStandIns({ address: at([PI, NEWER[0]!]), viewport: DESKTOP, inPi }, context);
+		await present(`[data-coding-item='${LOOSE}']`);
+		assert.deepEqual(linesAtPi(), [...NEWER, LOOSE, P3]);
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("open by themselves for a selected older session; a close wins until the selection leaves and comes back (desktop)", async () => {
-		page = await withOlder(at([PI, LOOSE]));
-		await olderFold(true);
-		await present(`[data-coding-item='${LOOSE}']`);
-		await page.user.click(await olderFold(true));
-		await olderFold(false);
-		assert.ok(document.querySelector(`[data-coding-item='${LOOSE}']`) === null, "closed over the selected session");
-		// The selection leaves them: still closed.
-		await page.user.click(await present(`[data-coding-row='${NEWER[0]}']`));
-		await waitFor(() => assert.equal(page!.history.url, at([PI, NEWER[0]!])));
-		await olderFold(false);
-		// Back to Loose ends: the selection moves into them again, and the fold opens by itself.
-		page.back();
-		await waitFor(() => assert.equal(page!.history.url, at([PI, LOOSE])));
-		await olderFold(true);
-		await present(`[data-coding-item='${LOOSE}'] [data-active]`);
+	it("archiving the shown one opens the one below it in its place; another's archive moves nothing (desktop)", async () => {
+		const inPi = NEWER.map((session, i) => ({
+			...sessionPlace(session, `S${i + 1}`),
+			facts: { touchedAt: ids.epochMs(100 - i) },
+		}));
+		page = await codingStandIns(
+			{
+				address: at([PI, NEWER[1]!]),
+				viewport: DESKTOP,
+				inPi,
+				answers: (call) => (call.method === "archiveWorkspace" ? { archived: true } : undefined),
+			},
+			context,
+		);
+		const archive = async (session: string) => {
+			await page!.user.click(await present(`[data-coding-item='${session}'] [data-coding-more]`));
+			await page!.user.click(await present("[data-coding-menu] [data-coding-action='pi.coding.archive']"));
+			await waitFor(() => assert.ok(document.querySelector("[data-coding-menu]") === null, "the menu closed"));
+		};
+		const before = page.log.moves.length;
+		await archive(NEWER[4]!);
+		assert.equal(page.log.moves.length, before, "not the shown one: no move");
+		await archive(NEWER[1]!);
+		await waitFor(() => assert.equal(page!.history.url, at([PI, NEWER[2]!])));
+		assert.ok(
+			page.log.moves.slice(before).every((move) => move.kind === "replace"),
+			"in place: Back never returns to it",
+		);
 		assert.deepEqual(page.errors, []);
 	});
 });
@@ -333,7 +376,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 	const form = viewport.phone ? "phone" : "desktop";
 
 	describe(`a plugin's section in the rail (${form})`, () => {
-		it(`draws its rows: they open and have menus; the gear opens Settings, Back returns (${form})`, async () => {
+		it(`draws its rows: they open and have menus; a menu's Settings opens Settings, Back returns (${form})`, async () => {
 			page = await codingStandIns(
 				{ address: at([PI, P3]), viewport, facets: [{ name: "coding-pins", facet: codingPins }] },
 				context,
@@ -356,12 +399,12 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await waitFor(() => assert.ok(document.querySelector("[data-coding-action]") === null, "the menu closed"));
 			if (viewport.phone)
 				await waitFor(() => assert.ok(document.querySelector("[data-coding-drawer] [data-coding-rail]") === null));
-			// The main area's gear opens the session's Settings face in one push; Back returns.
+			// Its row menu's Settings opens its Settings face; Back returns.
 			const here = page.history.url;
-			const before = page.log.moves.length;
-			await page.user.click(await present("[data-coding-settings-gear]"));
+			await openRail(page, viewport);
+			await page.user.click(await present(`${rail} [data-test-pinned] [data-coding-more]`));
+			await page.user.click(await present("[data-coding-action='pi.coding.settings']"));
 			await present('[data-things-settings="workspace"]');
-			assert.equal(page.log.moves[before]?.kind, "push", "one push");
 			page.back();
 			await waitFor(() => assert.ok(document.querySelector("[data-things-settings]") === null, "Back returns"));
 			assert.equal(page.history.url, here);

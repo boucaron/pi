@@ -1,19 +1,30 @@
-// A version as the widget route serves it into its frame: the stored HTML after the bridge script, under its own CSP.
+// A version as the widget route serves it into its frame: the stored HTML after the bridge scripts, under its own CSP.
 // The sandbox gives it an origin of its own, so it reaches none of the Pi's sign-in, storage or objects; no forms,
 // popups or top navigation. It may load https resources (a chart library from a CDN, a font). The bridge posts to the
-// view and takes from it, from its parent window only, code to run (`run`) and the answers to the widget's sends
-// (`pi.send`).
+// view and takes from it, from its parent window only, code to run (`run`), the answers to the widget's sends
+// (`pi.send`) and the widget's state (`pi.state`). `pi.state`'s module (`state-bridge.ts`, 40 KB with Chord Delta) is
+// no part of the page: it is in the plugin's web bundle, which the browser caches, and the view posts its code into the
+// frame once the bridge listens (a script from the Pi's route would be another site's request from the frame's opaque
+// origin, and Chord serves no bytes to one). Until it runs, `pi.state` queues what the widget asks of it.
 
-import { ERROR_MAX, SEND_MAX } from "./contract.ts";
-import { BRIDGE_CHANNEL } from "./own.ts";
+import { ERROR_MAX, PRESENCE_MAX, SEND_MAX } from "./contract.ts";
+import { BRIDGE_CHANNEL, STATE_GLOBAL } from "./own.ts";
+
+/** How often a frame sends its live value at most (`pi.presence.set`): ten times a second, enough for a cursor. */
+const PRESENCE_MS = 100;
 
 /**
  * The bridge, run before the widget's own scripts: errors go to the parent (`own.ts`, `BridgeMessage`), each text cut to
  * 2,000 characters, then `ready` once it listens. It runs the code the parent sends (the body of an async function) and
  * posts its answer as JSON text; `pi.send(value)` posts `value` as JSON text (a value past `SEND_MAX` is refused at
- * once) and settles when the parent says it was delivered. The widget's own address (its one-time token in it, new at
- * every open) reads as `widget` in an error's text, so one error is one text however often the widget is opened (the
- * store keeps each text once).
+ * once) and settles when the parent says it was delivered. `pi.state` is `state-bridge.ts`'s, once the parent posted
+ * its module's code (run here: it leaves its factory on the global, given this channel); until then it queues watches,
+ * reads and changes, and hands them over then. `pi.presence` lists who has the widget open (`people`, each with
+ * `me` for this frame and the live value they set last; `watch` calls its watcher at once only once the parent posted
+ * them, as `pi.state.watch` waits for the state) and sets this frame's value (`set`: sent at most every
+ * `PRESENCE_MS`, the latest winning; `null` clears it; never saved). The widget's own address (its one-time token in
+ * it, new at every open) reads as `widget` in an error's text, so one error is one text however often the widget is
+ * opened (the store keeps each text once).
  */
 const BRIDGE_SCRIPT = `(() => {
 	const channel = ${JSON.stringify(BRIDGE_CHANNEL)};
@@ -40,10 +51,68 @@ const BRIDGE_SCRIPT = `(() => {
 	};
 	const sending = new Map();
 	let sends = 0;
+	const stateHeard = [];
+	let stateImpl;
+	const early = { watches: [], gets: [], changes: [] };
+	const state = Object.freeze({
+		get value() { return stateImpl ? stateImpl.value : undefined; },
+		get pending() { return stateImpl ? stateImpl.pending : 0; },
+		get: () => stateImpl ? stateImpl.get() : new Promise((resolve) => early.gets.push(resolve)),
+		watch: (watcher) => {
+			if (stateImpl) return stateImpl.watch(watcher);
+			const watch = { watcher, stop: undefined, stopped: false };
+			early.watches.push(watch);
+			return () => { watch.stopped = true; if (watch.stop) watch.stop(); };
+		},
+		change: (change) => stateImpl ? stateImpl.change(change) : new Promise((resolve, reject) => early.changes.push({ change, resolve, reject })),
+	});
+	const startState = (code) => {
+		if (stateImpl) return;
+		new Function(code)();
+		const make = globalThis[${JSON.stringify(STATE_GLOBAL)}];
+		try { delete globalThis[${JSON.stringify(STATE_GLOBAL)}]; } catch {}
+		stateImpl = make({ post, listen: (heard) => { stateHeard.push(heard); } });
+		for (const watch of early.watches) if (!watch.stopped) watch.stop = stateImpl.watch(watch.watcher);
+		for (const resolve of early.gets) stateImpl.get().then(resolve);
+		for (const { change, resolve, reject } of early.changes) stateImpl.change(change).then(resolve, reject);
+		early.watches = []; early.gets = []; early.changes = [];
+	};
+	let people = [];
+	let peopleKnown = false;
+	const presenceWatchers = new Set();
+	let presenceJson, presenceSent = 0, presenceTimer;
+	const presenceFlush = () => {
+		presenceTimer = undefined;
+		presenceSent = Date.now();
+		post({ kind: "presence-set", json: presenceJson });
+	};
+	const presence = Object.freeze({
+		get people() { return people; },
+		get me() { return people.find((one) => one.me); },
+		watch: (watcher) => {
+			presenceWatchers.add(watcher);
+			if (peopleKnown) { try { watcher(people); } catch (error) { console.error(error); } }
+			return () => { presenceWatchers.delete(watcher); };
+		},
+		set: (value) => {
+			const json = JSON.stringify(value === undefined ? null : value);
+			if (json.length > ${PRESENCE_MAX}) throw new Error("pi.presence.set: the value is " + json.length + " characters of JSON; at most ${PRESENCE_MAX}");
+			presenceJson = json;
+			if (presenceTimer !== undefined) return;
+			presenceTimer = setTimeout(presenceFlush, Math.max(0, presenceSent + ${PRESENCE_MS} - Date.now()));
+		},
+	});
 	addEventListener("message", (event) => {
 		if (event.source !== parent) return;
 		const message = event.data;
 		if (!message || message.channel !== channel) return;
+		if (message.kind === "state-module" && typeof message.code === "string") startState(message.code);
+		if (message.kind === "presence" && Array.isArray(message.people)) {
+			people = Object.freeze(message.people);
+			peopleKnown = true;
+			for (const watcher of [...presenceWatchers]) { try { watcher(people); } catch (error) { console.error(error); } }
+		}
+		if (message.kind === "state" || message.kind === "changed") for (const heard of stateHeard) heard(message);
 		if (message.kind === "run" && typeof message.id === "string" && typeof message.code === "string") run(message.id, message.code);
 		if (message.kind === "sent" && sending.has(message.id)) {
 			const { resolve, reject } = sending.get(message.id);
@@ -61,7 +130,7 @@ const BRIDGE_SCRIPT = `(() => {
 		sending.set(id, { resolve, reject });
 		post({ kind: "send", id, json });
 	});
-	Object.defineProperty(globalThis, "pi", { value: Object.freeze({ send }), enumerable: false });
+	Object.defineProperty(globalThis, "pi", { value: Object.freeze({ send, state, presence }), enumerable: false });
 	post({ kind: "ready" });
 })();`;
 
@@ -69,7 +138,7 @@ const BRIDGE_SCRIPT = `(() => {
  * The widget route's CSP but who may frame it (`frameHeaders`): https resources and inline code (a widget is one file),
  * nothing from the Pi's origin, no frames, forms or plugins, and sandboxed with scripts and modals but without
  * `allow-same-origin`, which gives it an opaque origin of its own. `'unsafe-eval'` because charting and templating
- * libraries compile code at run time.
+ * libraries compile code at run time, and `pi.state`'s module runs from the code the view posts.
  */
 export const FRAME_CSP = [
 	"default-src 'none'",

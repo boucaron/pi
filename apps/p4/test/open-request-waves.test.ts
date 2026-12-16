@@ -6,16 +6,22 @@
 // can split a wave (the reason for the long delay). First-answer guarantees (a hold's follow set in its first live
 // state) are pinned by Chord's tests, not here. What it pins: a hold names the followed members its holder reads, so
 // its first answer carries them; a held reference keeps following what its holders named until it is released (Back
-// sends nothing); a workspace's address holds its `Workspace` beside `Locate`; a thing's row opens the thing at the
-// address naming its view, whose hold leaves with `Locate`. The numbers, desktop and phone, as Anna (in Team and Team 2
-// with the management ticks): a workspace's link 2 (its `Locate` and `Workspace`, then its Settings face's lists), its
-// notebooks' fold and a notebook's row sheet from its ⋯ 0 (what the face holds already), the sheet's Open 1, a reload
-// of the notebook's address 1, a typed link to a notebook naming no view 2 (`Locate`, then the view's hold with its
-// list), the notebook's Settings face from its title row's ⚙ 1, Back within the linger 0, "+ New here" 1 (the place's
-// things list an override kind's offer reads); Pi opens with nothing there, so its places draw their own views. Every
-// built-in plugin is in, the coding plugin too: the app switcher reads only page-wide holds (the `Apps` registry, Pi,
-// `DefaultApp`), so it adds no wave to a reload or a typed link (ERNDL-1510). A place's Settings face from the coding
-// app's header button: a project needs its settings lists together in one wave, reopening it needs none.
+// holds nothing again); a workspace's address holds its `Workspace` beside `Locate`; a thing's row opens the thing at
+// the address naming its view, whose hold leaves with `Locate`. The numbers, desktop and phone, as Anna (in Team and
+// Team 2 with the management ticks): a workspace's link 2 (its `Locate` and `Workspace`, then its Settings face's
+// lists), its documents' fold and a document's row sheet from its ⋯ 0 (what the face holds already), the sheet's Open 2
+// (the view's hold, then its text opened: a call, once the hold is there), a reload of the document's
+// address 2, a typed link to a document naming no view 3 (`Locate`, the view's hold, the text), the document's
+// Settings face (its address's `/settings`, moved to in the document) 1, Back to the document within the linger 1 (its
+// hold kept, its text opened again: a call is not held), Back to the workspace 1 (the document's text session leaves
+// as the view goes: its last word, a call the page doesn't wait on to draw), "+ New here" 1 (the place's things
+// list an override kind's offer reads); Pi opens with nothing there, so its places draw their own views. Every built-in
+// plugin is in, the coding plugin too: the chrome reads only page-wide holds (the `Apps` registry, Pi, `DefaultApp`),
+// so it adds no wave to a reload or a typed link (ERNDL-1510). A place's
+// Settings face in the coding app (its piece `~settings`, moved to in the document): a project needs its settings lists
+// and the kinds together in one wave, Back and opening it again none.
+// Pi's owner, present in Pi with its seeded session defaults: the page-wide defaults commands list them through
+// `PI_WORKSPACE` in the first wave, the defaults thing its row names a wave later (a thing's id comes from its list).
 // Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -28,6 +34,7 @@ import {
 	ids,
 	type OpenedPage,
 	openPage,
+	owner,
 	PHONE,
 	Place,
 	TEST_PLACES,
@@ -94,16 +101,16 @@ type Tree = {
 	readonly team: string;
 	readonly project: string;
 	readonly team2: string;
-	readonly notes: readonly string[];
+	readonly documents: readonly string[];
 };
 
 /**
  * A page as Anna at `viewport` over the link above: Team and Team 2 below Pi (Team with a child Project), five
- * notebooks and ten persons in each, Anna in both with the management ticks; Pi opening with the coding app, as the
+ * documents and ten persons in each, Anna in both with the management ticks; Pi opening with the coding app, as the
  * coding plugin's starter pass sets it on a fresh Pi.
  */
 async function annasPage(viewport: Viewport): Promise<{ page: OpenedPage; tree: Tree }> {
-	let tree: Tree = { pi: "", team: "", project: "", team2: "", notes: [] };
+	let tree: Tree = { pi: "", team: "", project: "", team2: "", documents: [] };
 	const page = await openPage(
 		{
 			plugins: [TEST_PLACES],
@@ -136,14 +143,14 @@ async function annasPage(viewport: Viewport): Promise<{ page: OpenedPage; tree: 
 						},
 						r,
 					);
-					const notes: string[] = [];
+					const documents: string[] = [];
 					for (let i = 0; i < 5; i++) {
-						notes.push(
+						documents.push(
 							await store.make(
 								{
-									kind: ids.kind("pi.notes.notes"),
+									kind: ids.kind("pi.markdown-documents.document"),
 									workspace: team,
-									name: `Notebook ${i}`,
+									name: `Document ${i}`,
 									input: {},
 									by: BY,
 								},
@@ -152,7 +159,7 @@ async function annasPage(viewport: Viewport): Promise<{ page: OpenedPage; tree: 
 						);
 						await store.make(
 							{
-								kind: ids.kind("pi.notes.notes"),
+								kind: ids.kind("pi.markdown-documents.document"),
 								workspace: team2,
 								name: `Other ${i}`,
 								input: {},
@@ -177,7 +184,7 @@ async function annasPage(viewport: Viewport): Promise<{ page: OpenedPage; tree: 
 						await store.setRole({ workspace: w, party, role: "admin", source: BY, by: BY }, r);
 					}
 					await starterOpensWith(store, pi, r);
-					tree = { pi, team, project, team2, notes };
+					tree = { pi, team, project, team2, documents };
 					return { kind: "person", person: anna, name: "Anna" } as const;
 				}, ctx),
 		},
@@ -264,11 +271,14 @@ function heldPerWave(
 const click = (selector: string) => `document.querySelector(${JSON.stringify(selector)}).click()`;
 const present = (selector: string) => `document.querySelector(${JSON.stringify(selector)}) !== null`;
 
+/** A page script: moves the page in this document to `path` (a page expression), as a link the page follows does. */
+const moveTo = (path: string) => `history.pushState({ p4entry: crypto.randomUUID() }, "", ${path})`;
+
 /** The address of the workspace at `ids` (from Pi down), with `rest` after it. */
 const pathTo = (ids: readonly string[], rest = "") => `/w/${ids.join("/")}${rest}`;
 
 describe("request waves per open", { skip: BROWSER_SKIP }, () => {
-	it("desktop: a workspace 2, a notebook from its row's sheet 1 (its reload too), its Settings face 1, Back 0", async () => {
+	it("desktop: a workspace 2, a document from its row's sheet 2 (its reload too), its Settings 1, Back 1 then 1", async () => {
 		const { page, tree } = await annasPage(DESKTOP);
 		try {
 			await viewOrderAtPi(page, tree);
@@ -278,7 +288,8 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 					present('[data-things-settings="workspace"] [data-things-list]'),
 					present(`[data-things-share="${w}"] [data-things-share-row]`),
 				].join(" && ");
-			const notebook = `document.body.textContent.includes("No notes yet")`;
+			// The view drawn: its text opened.
+			const drawn = present("[data-markdown-documents-text]");
 			const face = [
 				present('[data-things-settings="thing"]'),
 				present("[data-things-share] [data-things-share-row]"),
@@ -289,28 +300,28 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			const seen: Record<string, number> = {};
 			// A workspace's link: its `Locate` and its `Workspace` together, then its face's lists.
 			seen.link = await loaded(page, workspace(tree.team), team);
-			// Its notebooks: one row with their count, folding open in place to what the face holds already.
+			// Its documents: one row with their count, folding open in place to what the face holds already.
 			seen.list = await waves(
 				page,
-				click('[data-things-kind-group="pi.notes.notes"]'),
-				present(`[data-things-kind-item="${tree.notes[0]}"]`),
+				click('[data-things-kind-group="pi.markdown-documents.document"]'),
+				present(`[data-things-kind-item="${tree.documents[0]}"]`),
 			);
 			seen.sheet = await waves(
 				page,
-				click(`[data-things-row-more="${tree.notes[0]}"]`),
+				click(`[data-things-row-more="${tree.documents[0]}"]`),
 				present("[data-things-thing-sheet] [data-things-row-view]"),
 			);
-			seen.notebook = await waves(page, click("[data-things-thing-sheet] [data-things-row-view]"), notebook);
-			// Its title row's ⚙: the notebook's Settings face, Share's rows.
-			seen.face = await waves(page, click("[data-target-settings]"), face);
-			seen.backToNotebook = await waves(page, "history.back()", notebook);
+			seen.document = await waves(page, click("[data-things-thing-sheet] [data-things-row-view]"), drawn);
+			// The document's Settings face, Share's rows.
+			seen.face = await waves(page, moveTo(`location.pathname + "/settings"`), face);
+			seen.backToDocument = await waves(page, "history.back()", drawn);
 			seen.backToTeam = await waves(page, "history.back()", workspace(tree.team));
-			// The notebook's address names its view: a reload holds it with the page's first holds.
-			await page.open(pathTo([tree.pi, tree.team], `/t/${tree.notes[1]}?view=pi.notes.notes`));
-			await page.browser.wait(notebook);
-			seen.reload = await loaded(page, notebook);
-			// An address naming no view (a typed link): `Locate` decides the view, whose hold names its list: 2.
-			seen.typed = await loaded(page, notebook, pathTo([tree.pi, tree.team], `/t/${tree.notes[2]}`));
+			// The document's address names its view: a reload holds it with the page's first holds.
+			await page.open(pathTo([tree.pi, tree.team], `/t/${tree.documents[1]}?view=pi.markdown-documents.document`));
+			await page.browser.wait(drawn);
+			seen.reload = await loaded(page, drawn);
+			// An address naming no view (a typed link): `Locate` decides the view, whose hold opens the text: 3.
+			seen.typed = await loaded(page, drawn, pathTo([tree.pi, tree.team], `/t/${tree.documents[2]}`));
 			// "+ New here": the add sheet over what the face holds already (the place's things, its `makes`).
 			await page.open(team);
 			await page.browser.wait(workspace(tree.team));
@@ -319,12 +330,13 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 				link: 2,
 				list: 0,
 				sheet: 0,
-				notebook: 1,
+				document: 2,
 				face: 1,
-				backToNotebook: 0,
-				backToTeam: 0,
-				reload: 1,
-				typed: 2,
+				backToDocument: 1,
+				// The document's text session leaves as the view goes (its last word).
+				backToTeam: 1,
+				reload: 2,
+				typed: 3,
 				// What makes offers here and the things list an override kind's offer reads, held once it opens.
 				add: 1,
 			});
@@ -334,7 +346,7 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("phone: a workspace 2, a notebook from its row's sheet 1, Back 0", async () => {
+	it("phone: a workspace 2, a document from its row's sheet 2, Back 1", async () => {
 		const { page, tree } = await annasPage(PHONE);
 		try {
 			await viewOrderAtPi(page, tree);
@@ -344,24 +356,25 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 					present('[data-things-settings="workspace"] [data-things-list]'),
 					present(`[data-things-share="${w}"] [data-things-share-row]`),
 				].join(" && ");
-			const notebook = `document.body.textContent.includes("No notes yet")`;
+			// The view drawn: its text opened.
+			const drawn = present("[data-markdown-documents-text]");
 			await page.open("/");
 			await page.browser.wait(present("[data-frame]"));
 			const seen: Record<string, number> = {};
 			seen.link = await loaded(page, workspace(tree.team), pathTo([tree.pi, tree.team]));
 			seen.list = await waves(
 				page,
-				click('[data-things-kind-group="pi.notes.notes"]'),
-				present(`[data-things-kind-item="${tree.notes[0]}"]`),
+				click('[data-things-kind-group="pi.markdown-documents.document"]'),
+				present(`[data-things-kind-item="${tree.documents[0]}"]`),
 			);
 			seen.sheet = await waves(
 				page,
-				click(`[data-things-row-more="${tree.notes[0]}"]`),
+				click(`[data-things-row-more="${tree.documents[0]}"]`),
 				present("[data-things-thing-sheet] [data-things-row-view]"),
 			);
-			seen.notebook = await waves(page, click("[data-things-thing-sheet] [data-things-row-view]"), notebook);
+			seen.document = await waves(page, click("[data-things-thing-sheet] [data-things-row-view]"), drawn);
 			seen.backToTeam = await waves(page, "history.back()", workspace(tree.team));
-			assert.deepEqual(seen, { link: 2, list: 0, sheet: 0, notebook: 1, backToTeam: 0 });
+			assert.deepEqual(seen, { link: 2, list: 0, sheet: 0, document: 2, backToTeam: 1 });
 			assert.deepEqual(page.browser.errors, []);
 		} finally {
 			await page.close(context);
@@ -378,28 +391,63 @@ describe("request waves of a place's Settings face in the coding app", { skip: B
 			const { page, tree } = await annasPage(viewport);
 			try {
 				await page.open(pathTo([tree.pi, tree.team, tree.project]));
-				await page.browser.wait(present('[data-coding-settings-gear][aria-label="Project settings"]'));
+				await page.browser.wait(present("[data-coding-project]"));
 				const b = page.browser;
 				await b.wait(QUIET);
+				// The project's Settings, the app's piece `~settings`.
+				const settings = moveTo('location.pathname + "/-/~settings" + location.search');
 				const mark = await b.evaluate<number>(
-					`(() => { const at = window.__frames.length; ${click("[data-coding-settings-gear]")}; return at; })()`,
+					`(() => { const at = window.__frames.length; ${settings}; return at; })()`,
 				);
 				await b.wait(
 					`${present('[data-things-settings="workspace"] [data-things-list]')} && ${present(`[data-things-share="${tree.project}"] [data-things-share-row]`)}`,
 				);
 				await b.wait(QUIET);
 				const held = heldPerWave(await b.evaluate(`window.__frames.slice(${mark})`));
-				// A plain Place is already in Settings. From a project's ordinary view only the lists are new,
-				// never a hold per ancestor in the title.
+				// A plain Place is already in Settings. From a project's ordinary view only the lists are new, with the
+				// kinds the face reads its lists by (nothing on the project's view holds them: its start composer shows
+				// the first-login ask only once a send finds no model), never a hold per ancestor.
 				assert.deepEqual(held, [
-					["pi.things.invite-links", "pi.things.share-list", "pi.things.managed-things-list"],
+					["pi.things.invite-links", "pi.things.share-list", "pi.things.managed-things-list", "pi.things.kinds"],
 				]);
-				assert.equal(await waves(page, click("[data-coding-settings-close]"), present("[data-coding-project]")), 0);
-				assert.equal(await waves(page, click("[data-coding-settings-gear]"), present("[data-things-list]")), 0);
+				assert.equal(await waves(page, "history.back()", present("[data-coding-project]")), 0);
+				assert.equal(await waves(page, settings, present("[data-things-list]")), 0);
 				assert.deepEqual(page.browser.errors, []);
 			} finally {
 				await page.close(context);
 			}
 		});
 	}
+});
+
+describe("request waves of Global's session defaults", { skip: BROWSER_SKIP }, () => {
+	it("lists them in a reload's first wave, their thing in the next (desktop)", async () => {
+		const page = await openPage({ plugins: [TEST_PLACES], viewport: DESKTOP, as: owner }, context);
+		try {
+			await page.browser.call("Page.addScriptToEvaluateOnNewDocument", { source: INSTRUMENT });
+			await page.open("/");
+			await page.browser.wait(present("[data-frame]"));
+			await loaded(page, present("[data-frame]"));
+			const frames = await page.browser.evaluate<{ dir: string; kind: string; text: string }[]>("window.__frames");
+			const held = heldPerWave(frames);
+			// The list of Pi's defaults: held by `""`, never by Pi's id, so it waits for no answer.
+			const list = frames.filter(
+				({ kind, text }) =>
+					kind === "hold" && text.includes("pi.things.things-list") && text.includes("pi.sessions.defaults"),
+			);
+			assert.deepEqual(
+				list.map(({ text }) => text.includes('"workspace":""')),
+				[true],
+				'one list of the defaults, at Pi by `""`',
+			);
+			assert.ok(held[0]?.includes("pi.things.things-list"), "the list in the first wave");
+			// The defaults thing its row names: held once, in a wave after the list's, as a thing's id comes from its list
+			// (which wave depends on the other holds' answers coming in meanwhile, which start waves of their own).
+			assert.equal(held.flat().filter((contract) => contract === "pi.sessions.defaults").length, 1);
+			assert.ok(held.findIndex((wave) => wave.includes("pi.sessions.defaults")) > 0, "the thing after the list");
+			assert.deepEqual(page.browser.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
 });

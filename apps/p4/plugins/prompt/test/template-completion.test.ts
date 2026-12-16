@@ -1,7 +1,7 @@
 // The prompt templates' `/` completion on the page (`template-completion.tsx`). Its ranking (`matchingTemplates`): a
 // bare query lists every template the switches turn on, each hinted by its argument hint and description and inserting
 // `/<name> `; a switch off leaves its templates out; of a name both folders have, the project's, or the user's while the
-// project switch is off. In a browser, in the coding app on a phone, a project's session working in a folder of the
+// project switch is off; none named `compact`, the composer's own command. In a browser, in the coding app on a phone, a project's session working in a folder of the
 // case's own holding the project template `review` (argument hint `[focus]`), the user's template `revise` in This
 // device's home: `/` at the very start of a message lists it with its hint and description; a pick inserts `/review `
 // as plain text, the caret after it; with the project switch off it is not offered. The desktop's runs, `/` after text
@@ -79,7 +79,7 @@ describe("which templates `/` lists", () => {
 	it("offers the user's template of a name the project has too while the project switch is off", () => {
 		const both = found(template("review", "The project's review"), {
 			...template("review", "The user's review", undefined, "user"),
-			path: "/home/.pi/p4/prompts/review.md",
+			path: "/home/.config/pi/prompts/review.md",
 		});
 		const hints = matchingTemplates(offeredTemplates(both.templates, { user: true, project: false }), "").map(
 			({ label, hint }) => [label, hint],
@@ -101,10 +101,21 @@ describe("which templates `/` lists", () => {
 		assert.deepEqual(labels, ["review"]);
 	});
 
+	it("offers no template named `compact`: the composer's own `/compact` wins, as pi's built-ins do", () => {
+		const labels = matchingTemplates(
+			offeredTemplates(found(template("compact", "Mine"), template("review", "One")).templates, {
+				user: true,
+				project: true,
+			}),
+			"",
+		).map((item) => item.label);
+		assert.deepEqual(labels, ["review"]);
+	});
+
 	it("offers only the project's template of a name the user has too while both switches are on", () => {
 		const both = found(template("review", "The project's review"), {
 			...template("review", "The user's review", undefined, "user"),
-			path: "/home/.pi/p4/prompts/review.md",
+			path: "/home/.config/pi/prompts/review.md",
 		});
 		const hints = matchingTemplates(offeredTemplates(both.templates, { user: true, project: true }), "").map(
 			({ label, hint }) => [label, hint],
@@ -178,8 +189,8 @@ async function templateWorld(
 		},
 		context,
 	);
-	await mkdir(join(page.server.home, ".pi/p4/prompts"), { recursive: true });
-	await writeFile(join(page.server.home, ".pi/p4/prompts/revise.md"), "Revise the last answer.\n");
+	await mkdir(join(page.server.home, ".config/pi/prompts"), { recursive: true });
+	await writeFile(join(page.server.home, ".config/pi/prompts/revise.md"), "Revise the last answer.\n");
 	await page.open(addressOf(made.path));
 	await page.browser.wait(`document.querySelector(${JSON.stringify(field)}) !== null`);
 	return {

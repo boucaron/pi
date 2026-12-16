@@ -11,7 +11,7 @@
 // Held files: handed to a send, back held when it fails, its wait's progress, its files' failure no
 // refusal of its own, Retry sending again.
 // `AgentConversation`'s rules (images as references, who sends) are the sessions plugin's.
-// Run by hand (through `heavy.sh test`; the page rules with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm
+// Run by hand (the page rules with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm
 // test`:   node --conditions=source --disable-warning=ExperimentalWarning plugins/transcript/test/mutations.ts
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -63,7 +63,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "without overflow-anchor the list keeps the first visible row by hand",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "if (index !== undefined)\n\t\t\t\tkeep(current.offset(index) - (element.scrollTop + s.pending - s.origin) - s.anchor.top);",
+		find: "if (index !== undefined)\n\t\t\t\t\tkeep(current.offset(index) - (element.scrollTop + s.pending - s.origin) - s.anchor.top);",
 		replace: "",
 		tests: PAGE,
 		fails: "the first visible row kept its place (",
@@ -79,10 +79,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a row is measured in the commit that draws it, before the rows are placed again",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "for (const row of s.entered) if (take(row, row.getBoundingClientRect().height)) changed = true;",
+		find: "if (take(row, box.height, box.width)) changed = true;",
 		replace: "",
 		tests: PAGE,
 		fails: "the top reached",
+	},
+	{
+		rule: "a row measured anew at another width moves the end's held room with its height",
+		file: `${T}/list/virtual-list.tsx`,
+		find: "if (holding && was !== undefined && was !== width) state.current.held += height - current.height(index);",
+		replace: "",
+		tests: PAGE,
+		fails: "no room once wide again",
 	},
 	{
 		rule: "only the reader's own input stops following the end",
@@ -156,8 +164,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "following, each layout pins the end",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "\t\t} else if (s.following && s.glide === undefined) pin();\n\t\telse if (byHand",
-		replace: "\t\t} else if (false) pin();\n\t\telse if (byHand",
+		find: "} else if (s.following && s.glide === undefined) pin();",
+		replace: "} else if (false) pin();",
 		tests: PAGE,
 		fails: "frames short of the end",
 	},
@@ -299,8 +307,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "on a touch screen Enter adds a line",
 		file: `${T}/composer.tsx`,
-		find: 'submitShortcut={props.touch ? "mod-enter" : "enter"}',
-		replace: 'submitShortcut="enter"',
+		find: "if (queue || (!touch && isSend(native))) {",
+		replace: "if (queue || isSend(native)) {",
 		tests: [`${T}/test/composer.test.ts`],
 		fails: "Enter sent nothing on a phone",
 	},
@@ -339,10 +347,11 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only a committed answer reports itself shown",
 		file: `${T}/rows/answer-row.tsx`,
-		find: "final={false}",
-		replace: "final={false}\n\t\t\ttracker={useTranscript().shown}",
+		find: "tracker={committed ? shown : undefined}",
+		replace: "tracker={shown}",
 		tests: PAGE,
 	},
+
 	{
 		rule: "only code mode's result lists nested calls",
 		file: `${T}/cards.ts`,
@@ -353,7 +362,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a result whose call isn't loaded is a call of its own",
 		file: `${T}/rows.ts`,
-		find: "if (id !== undefined && !called.has(id)) activity.call(calls.ofResult(entry, id, turns.author));",
+		find: "if (id !== undefined && !called.has(id)) activity.call(calls.ofResult(entry, id));",
 		replace: "",
 		tests: [`${T}/test/rows.test.ts`],
 	},
@@ -464,19 +473,19 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the read mark at 1000000",
 	},
 	{
-		// The view's host keys it by its target: the session view keeps no key of its own.
+		// The view's host keys its command scope, and so the view, by its target: the session view keeps no key of its own.
 		rule: "the session view starts over with the workspace",
 		file: "plugins/things/hosted-view.tsx",
-		find: "return <shown.entry.component key={key} workspace={target.workspace} route={route} />;",
-		replace: "return <shown.entry.component workspace={target.workspace} route={route} />;",
+		find: `<NamedCommandScope key={key} name={\`view \${shown.entry.id}\`}>`,
+		replace: `<NamedCommandScope name={\`view \${shown.entry.id}\`}>`,
 		tests: [`${T}/test/session-view.test.ts`],
 		fails: "A's refusal shows on B",
 	},
 	{
 		rule: "a transcript starts over for another conversation",
 		file: `${T}/transcript-view.tsx`,
-		find: "return <Conversation key=",
-		replace: "return <Conversation data-unkeyed=",
+		find: "<Conversation\n\t\t\t\t\tkey=",
+		replace: "<Conversation\n\t\t\t\t\tdata-unkeyed=",
 		tests: PAGE,
 		fails: "the other session's answer reported",
 	},
@@ -555,8 +564,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1485: another plugin's message without a renderer is Someone's",
 		file: `${T}/rows/entry-row.tsx`,
-		find: "<UserMessage sender={SOMEONE}",
-		replace: '<UserMessage sender={{ kind: "reader" }}',
+		find: "sender={SOMEONE}",
+		replace: 'sender={{ kind: "reader" }}',
 		tests: PAGE_STAND_INS,
 		fails: "each by a person the transcript does not know",
 	},
@@ -587,8 +596,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a side entry's component reading a route value needs the shape that parses it",
 		file: `${T}/contract.web.ts`,
-		find: "export function sidePart(entry: SideEntry<undefined> & { readonly route?: undefined }): SessionPart;",
-		replace: "export function sidePart(entry: SideEntry<never> & { readonly route?: undefined }): SessionPart;",
+		find: '\tentry: Omit<SideEntry<undefined>, "tabName"> & { readonly route?: undefined; readonly tabName?: undefined },',
+		replace:
+			'\tentry: Omit<SideEntry<never>, "tabName"> & { readonly route?: undefined; readonly tabName?: undefined },',
 		tests: [`${T}/test/session-parts.test.ts`],
 		types: true,
 	},

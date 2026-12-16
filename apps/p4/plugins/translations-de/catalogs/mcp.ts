@@ -7,7 +7,6 @@ export const catalog = {
 	namespace: "pi.mcp",
 	locale: "de",
 	messages: {
-		plugin: "MCP-Server",
 		kindTitle: "MCP-Server",
 		tickRead: "Status und Werkzeuge ansehen",
 		tickUse: "Seine Werkzeuge verwenden",
@@ -27,6 +26,9 @@ export const catalog = {
 		missingCommand: "Gib den Befehl ein, der den Server startet.",
 		badFolder: "Der Ordner ist ein vollständiger Pfad, der mit / beginnt (unter Windows mit einem Laufwerk, C:\\).",
 		save: "Speichern",
+		alias: "Alias",
+		aliasPlaceholder: "Wie sein Name",
+		aliasLine: "Seine Werkzeuge sind nach dem Alias benannt (mcp__alias__werkzeug), wie pi sie benennt.",
 		reconnect: "Neu verbinden",
 		tools: "Werkzeuge",
 		noTools: "Der Server bietet keine Werkzeuge an.",
@@ -39,6 +41,8 @@ export const catalog = {
 		details: "Details",
 		copied: "Kopiert",
 		unreachable: "Der Server ist nicht erreichbar. Prüfe die Adresse und ob der Server läuft.",
+		machineHttpUnsupported:
+			"Pi auf dem Rechner der Sitzung ist zu alt, um von dort Anfragen zu senden. Aktualisiere es.",
 		httpStatus: (status: number) => `Der Server antwortete mit HTTP ${status}. Prüfe die Adresse.`,
 		notMcp: "Der Server hat nicht wie ein MCP-Server geantwortet.",
 		serverError: "Der Server hat mit einem Fehler geantwortet.",
@@ -61,14 +65,15 @@ export const catalog = {
 		sourceFixed:
 			"Die Adresse dieses Servers und wie Pi sich dort anmeldet, kommen aus einem anderen Teil von Pi und können hier nicht geändert werden.",
 		sourceGoneLabel: "ein Konto, das es nicht mehr gibt",
+		keptField: (file: string) => `Seine Adresse ist in ${file} festgelegt: Bearbeite die Datei, um sie zu ändern.`,
 		sourceGoneProblem: "Das Konto, mit dem sich Pi bei diesem Server anmeldet, ist nicht mehr in Pi.",
 		signedInThrough: (label: string) => `Angemeldet über ${label}`,
 		filesTitle: "mcp.json",
 		filesTickRead: "Sehen, welche Dateien ihre Server starten",
 		filesTickEdit: "Ändern, welche Dateien ihre Server starten",
 		filesNote:
-			"Startet die MCP-Server aus mcp.json-Dateien dort, wo die Agenten arbeiten, als Programme auf dem Rechner der Sitzung.",
-		machineFile: "Die Datei des Rechners (~/.pi/p4/mcp.json)",
+			"Startet die MCP-Server aus mcp.json-Dateien dort, wo die Agenten arbeiten: Programme auf dem Rechner der Sitzung und Adressen, die er erreicht.",
+		machineFile: "Die Datei des Rechners (~/.config/pi/mcp.json)",
 		projectFile: "Die Datei des Projekts (.pi/mcp.json)",
 		filesHidden: "Hier deaktiviert: Hier und darunter laufen keine mcp.json-Server.",
 		noMachine: "Die Agenten dürfen hier nicht auf diesem Rechner arbeiten, daher kann sein Programm nicht starten.",
@@ -77,6 +82,7 @@ export const catalog = {
 		filesNone: "Hier laufen keine mcp.json-Server.",
 		filesOther: "In dieser Sitzung gilt eine nähere mcp.json-Einstellung.",
 		notLoaded: "Nicht geladen",
+		usesSettingsServer: (url: string) => `Verwendet den in den Einstellungen hinzugefügten MCP-Server für ${url}`,
 		fileOff: (path: string) => `${path} ist vorhanden, wird hier aber nicht gelesen: Sein Schalter ist aus.`,
 		projectFileOff: (path: string) =>
 			`${path} ist vorhanden, wird hier aber nicht gelesen: Schalte oben „Die Datei des Projekts“ ein (zuerst „Hier überschreiben“ im Projekt).`,

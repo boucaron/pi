@@ -7,9 +7,11 @@
 // quotes a short answer into the text, a long one as a chip; Stop takes Send's place while the agent works and the
 // field is empty, and Escape stops only then (a space written is not empty); the reader's own queued messages taken
 // back (Cancel, Edit putting it back in the composer), none for another's; a guest with Read alone has no composer, a
-// writer has, and not before the session's agent thing is held. Enter, Alt+Enter, an input method, the caret after a
-// real press, the focus, the model picker and a real run (an abort stopping it, the queue running on) stay in the
-// browser: `composer.test.ts` (ERNDL-1768).
+// writer has, and not before the session's agent thing is held; `/compact [instructions]` compacts for a reader with
+// Configure (the `/` list offering it), nothing sent, its feed kept held while it is out (leaving the session and the
+// linger cut nothing, nothing comes back), and without Configure is a message as typed, the list silent. Enter,
+// Alt+Enter, an input method, the caret after a real press, the focus, the model picker and a real run (an abort
+// stopping it, the queue running on) stay in the browser: `composer.test.ts` (ERNDL-1768).
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -19,7 +21,8 @@ import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
 import { insertText, type StandInAnswers } from "@earendil-works/p4/v1/testing/page";
 import { useHeld, useMe } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
-import type { ConversationStandIn } from "../../../test/conversation-stand-in.ts";
+import type { ConversationStandIn, ConversationTick } from "../../../test/conversation-stand-in.ts";
+import { heldProbe } from "../../../test/held-probe.ts";
 import { ANNA, party, READER, type TranscriptWorld, transcriptWorld } from "./transcript-stand-ins.tsx";
 
 const deploy = ids.workspace("deploy-fix");
@@ -27,6 +30,8 @@ const deploy = ids.workspace("deploy-fix");
 let w: TranscriptWorld | undefined;
 
 afterEach(async () => {
+	// A compaction a failed case left open goes first: the page's close waits on its call.
+	compaction?.resolve();
 	await w?.close(context);
 	w = undefined;
 });
@@ -35,15 +40,31 @@ afterEach(async () => {
  * The answers of the page's calls: a message sent (`submit`), taken back (`withdraw`) or a run stopped (`abort`) taken;
  * every mention readable (`Mentions.check`).
  */
-const ANSWERS: StandInAnswers = ({ method, args }) =>
-	method === "check"
-		? (args as { mentions: unknown[] }).mentions.map(() => "readable")
-		: method === "end"
-			? ends
-			: null;
+const ANSWERS: StandInAnswers = ({ method, args }) => {
+	switch (method) {
+		case "check":
+			return (args as { mentions: unknown[] }).mentions.map(() => "readable");
+		case "take":
+			// Let through at once, unless a case holds this item's take.
+			return held.get((args as { item: number }).item)?.promise.then(() => null) ?? null;
+		case "compact":
+			// Answered at once, unless a case holds compactions open.
+			return compaction?.promise.then(() => null) ?? null;
+		default:
+			return null;
+	}
+};
 
-/** Where a message that left the queue stands (`end`): a case that stops sets `withdrawn`. */
-let ends: "placed" | "withdrawn" = "placed";
+/** The takes a case holds back, by item, until it resolves them. */
+const held = new Map<number, PromiseWithResolvers<void>>();
+
+/** The gate a case holds compactions open with, until it resolves it. */
+let compaction: PromiseWithResolvers<void> | undefined;
+
+afterEach(() => {
+	held.clear();
+	compaction = undefined;
+});
 
 /**
  * The probe's page on Deploy fix at `query`, drawn: the reader's ticks on its conversations (`ticks`), Anna in its
@@ -54,7 +75,7 @@ async function opened(
 	query: string,
 	options: {
 		readonly phone?: true;
-		readonly ticks?: readonly ("read" | "send" | "stop")[];
+		readonly ticks?: readonly ConversationTick[];
 		readonly again?: { readonly conversations: ConversationStandIn; readonly storage: Record<string, string> };
 	} = {},
 ): Promise<TranscriptWorld> {
@@ -299,6 +320,69 @@ describe("the composer on page stand-ins", () => {
 		assert.deepEqual(w!.page.errors, []);
 	});
 
+	it("/compact compacts for a reader with Configure, offered in the / list; its instructions go, nothing is sent", async () => {
+		await opened("", { ticks: ["read", "send", "stop", "configure"] });
+		await type("/comp");
+		await w!.page.user.click(await present('[data-suggestions] [data-suggestion="compact"]'));
+		await waitFor(() => assert.equal(field().trim(), "/compact", "the command inserted"));
+		await type("keep the test names");
+		await send();
+		await waitFor(() => assert.deepEqual(calls("compact"), [{ instructions: "keep the test names" }]));
+		await type("/compact");
+		await send();
+		await waitFor(() => assert.deepEqual(calls("compact").at(-1), {}, "none typed: none"));
+		assert.deepEqual(calls("submit"), [], "nothing sent");
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	// ERNDL-1682: the compaction ran through the composer's action, which names no object: leaving the session let the
+	// feed go after its linger, which cut the call, and `/compact` came back with an error though it compacted.
+	it("keeps the feed held while /compact is out: leaving and the linger cut nothing, nothing comes back", async () => {
+		compaction = Promise.withResolvers<void>();
+		await opened("", { ticks: ["read", "send", "stop", "configure"] });
+		await type("/compact");
+		await send();
+		await waitFor(() => assert.equal(calls("compact").length, 1, "the compaction out"));
+		const page = heldProbe(w!.page.host);
+		w!.page.render(<p>away</p>);
+		await waitFor(() => assert.ok(page.lingering > 0, "the session's holds given back"));
+		page.drain();
+		// The page's eviction sends its releases by the next frame.
+		await new Promise((frame) => requestAnimationFrame(frame));
+		const feeds = new Set(
+			w!.page.frames
+				.holds()
+				.filter(({ contract }) => contract === AgentConversation.name)
+				.map(({ id }) => id),
+		);
+		const released = w!.page.frames.sent().filter((frame) => frame.kind === "release" && feeds.has(frame.id));
+		assert.deepEqual(released, [], "the feed kept while its compaction is out");
+		compaction.resolve();
+		await waitFor(() => assert.ok(page.lingering > 0, "the compaction answered: the feed given back"));
+		w!.show();
+		await present("[data-composer] [data-message]");
+		assert.equal(field().trim(), "", "nothing put back");
+		assert.ok(document.querySelector('[data-composer] [data-notice="negative"]') === null, "no refusal");
+		assert.deepEqual(calls("submit"), [], "nothing sent");
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	it("/compact without Configure is a message as typed, and the / list doesn't offer it", async () => {
+		await opened("");
+		await type("/comp");
+		// Its one source here (no prompt templates) answered, with nothing.
+		await waitFor(() =>
+			assert.ok(document.querySelector("[data-suggestions]")?.textContent?.includes("Nothing found"), "answered"),
+		);
+		assert.ok(document.querySelector('[data-suggestion="compact"]') === null, "not offered");
+		await type("act now");
+		await send();
+		await waitFor(() => assert.equal(calls("submit").length, 1, "sent"));
+		assert.deepEqual((calls("submit")[0] as { parts: unknown[] }).parts.join("").trim(), "/compact now");
+		assert.deepEqual(calls("compact"), []);
+		assert.deepEqual(w!.page.errors, []);
+	});
+
 	it("an answer's Quote quotes it into the composer: a short one in the text, a long one as a chip", async () => {
 		await opened("");
 		await probe().stream({ text: "Short answer.", deltas: 1 }, context);
@@ -347,32 +431,58 @@ describe("the composer on page stand-ins", () => {
 		}
 	});
 
-	it("puts the reader's own queued messages a Stop withdrew back into the draft, in queue order; no one else's", async () => {
-		ends = "withdrawn";
-		try {
-			await opened("");
-			await present("[data-composer] [data-message]");
-			await probe().busy({ on: true }, context);
-			for (const text of ["use pnpm", "and run the tests"]) await probe().queue({ from: READER, text }, context);
-			await probe().queue(
-				{ from: { kind: "person", person: ids.person("bob"), name: "Bob" }, text: "Bob's" },
-				context,
-			);
-			await waitFor(() =>
-				assert.equal(document.querySelectorAll("[data-transcript-user]").length, 3, "three queued"),
-			);
-			assert.equal(calls("end").length, 0, "nothing asked while they wait");
-			// The Stop: the run ends and the queue empties.
-			await probe().stopped({ text: "half" }, context);
-			await probe().busy({ on: false }, context);
-			await probe().clearQueue({}, context);
-			await waitFor(() => assert.match(field(), /use pnpm[\s\S]*and run the tests/, "both, in the order queued"));
-			assert.doesNotMatch(field(), /Bob/, "Bob's stays his");
-			assert.equal(calls("end").length, 2, "only the reader's own are asked about");
-			assert.deepEqual(w!.page.errors, []);
-		} finally {
-			ends = "placed";
-		}
+	// Astra, review round 3: the Stop's record is written after the run ended, after the busy changes the composer
+	// asked on; it must still arrive.
+	it("puts the reader's own queued messages a Stop withdrew back into the draft, in queue order, each once", async () => {
+		await opened("");
+		await present("[data-composer] [data-message]");
+		await probe().busy({ on: true }, context);
+		await present("[data-composer-stop]");
+		await probe().busy({ on: false }, context);
+		await waitFor(() => assert.ok(document.querySelector("[data-composer-stop]") === null, "the run ended"));
+		// The Stop's record lands last, with another person's message the reader never gets.
+		await w!.conversations.get(deploy)!.returns(
+			[
+				{ item: 7, person: ANNA, said: "use pnpm", mentions: [] },
+				{ item: 8, person: ids.person("leo"), said: "Leo's", mentions: [] },
+				{ item: 9, person: ANNA, said: "and run the tests", mentions: [] },
+			],
+			context,
+		);
+		await waitFor(() => assert.match(field(), /use pnpm[\s\S]*and run the tests/, "both, in the order queued"));
+		assert.ok(!field().includes("Leo's"), "never another's");
+		assert.deepEqual(
+			calls("take").map((args) => (args as { item: number }).item),
+			[7, 9],
+			"one take each",
+		);
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	// Astra, review round 3 recheck: takes were ordered within one change of the returns, not across them.
+	it("takes a message a later Stop withdrew after the ones before it, also while their take waits", async () => {
+		await opened("");
+		await present("[data-composer] [data-message]");
+		const conversations = w!.conversations.get(deploy)!;
+		held.set(7, Promise.withResolvers<void>());
+		await conversations.returns(
+			[
+				{ item: 7, person: ANNA, said: "first", mentions: [] },
+				{ item: 9, person: ANNA, said: "second", mentions: [] },
+			],
+			context,
+		);
+		await waitFor(() => assert.equal(calls("take").length, 1, "7's take out"));
+		await conversations.returns([{ item: 11, person: ANNA, said: "third", mentions: [] }], context);
+		await new Promise((frame) => requestAnimationFrame(frame));
+		assert.equal(calls("take").length, 1, "nothing taken past 7 while its take waits");
+		held.get(7)!.resolve();
+		await waitFor(() => assert.match(field(), /first[\s\S]*second[\s\S]*third/, "in the order queued"));
+		assert.deepEqual(
+			calls("take").map((args) => (args as { item: number }).item),
+			[7, 9, 11],
+		);
+		assert.deepEqual(w!.page.errors, []);
 	});
 
 	// The browser's run keeps an input method's Escape and the run the abort stops.
@@ -397,7 +507,7 @@ describe("the composer on page stand-ins", () => {
 
 	// Mario (p4.mariozechner.at): a queued follow-up could not be taken back. The phone's run, and the queue running on
 	// after it, stay in the browser.
-	it("the reader's own queued messages: Cancel takes one back, Edit puts one back in the composer; none for another's", async () => {
+	it("the reader's own queued messages: Cancel and Edit each put one back in the composer; none for another's", async () => {
 		await opened("");
 		await present("[data-composer] [data-message]");
 		await probe().busy({ on: true }, context);
@@ -413,7 +523,7 @@ describe("the composer on page stand-ins", () => {
 		await waitFor(() => assert.ok(queued("drop me")?.querySelector('[data-transcript-action="cancel"]'), "Cancel"));
 		await w!.page.user.click(queued("drop me")!.querySelector<HTMLElement>('[data-transcript-action="cancel"]')!);
 		await waitFor(() => assert.equal(calls("withdraw").length, 1, "Cancel takes it back"));
-		assert.equal(field().trim(), "", "Cancel puts nothing in the composer");
+		await waitFor(() => assert.ok(field().includes("drop me"), "Cancel puts it back in the composer"));
 		await w!.page.user.click(queued("edit me")!.querySelector<HTMLElement>('[data-transcript-action="edit"]')!);
 		await waitFor(() => assert.equal(calls("withdraw").length, 2, "Edit takes it back"));
 		await waitFor(() => assert.ok(field().includes("edit me"), "Edit puts it back in the composer"));

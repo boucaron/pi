@@ -16,8 +16,8 @@ import {
 	type ViewRoute,
 	type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
-import { SessionLocation, useMainConversation } from "@earendil-works/p4/v1/web/sessions";
-import { SubagentsBar, SubagentTitle } from "@earendil-works/p4/v1/web/subagents";
+import { SessionPlaceCommands, useMainConversation } from "@earendil-works/p4/v1/web/sessions";
+import { ConversationCommands, SubagentsBar, SubagentTitle } from "@earendil-works/p4/v1/web/subagents";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import {
 	AttachDrop,
@@ -72,7 +72,6 @@ export function SessionScreen({ workspace, route }: WorkspaceViewProps<readonly 
 					{subagent ? (
 						<div className={styles.subagent} data-transcript-subagent={shown}>
 							<SubagentTitle conversation={shown} session={session} />
-							<SessionLocation conversation={shown} session={session} />
 						</div>
 					) : null}
 					<Transcript
@@ -84,13 +83,18 @@ export function SessionScreen({ workspace, route }: WorkspaceViewProps<readonly 
 						onPickModel={writes ? () => composer.current?.pickModel() : undefined}
 					/>
 					<TranscriptDock>
-						{main !== undefined && !subagent ? <SubagentsBar session={session} /> : null}
+						{/* In a subagent's view too: the way to the main conversation and the others stays where it was. */}
+						{main !== undefined && shown !== undefined ? (
+							<SubagentsBar conversation={shown} session={session} />
+						) : null}
 						{/* Whichever composer `Components` has, only for a reader who may write: a swapped one gates nothing
 						itself. Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
 						{writes && shown !== undefined ? (
 							<SessionComposer conversation={shown} key={shown} ref={composer} session={session} />
 						) : null}
 					</TranscriptDock>
+					<SessionPlaceCommands session={session} />
+					<ConversationCommands conversation={shown} session={session} />
 				</div>
 			</AttachDrop>
 		</OpenConversationProvider>

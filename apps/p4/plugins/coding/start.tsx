@@ -1,16 +1,11 @@
 // The coding app's start: the main area at the rail's root with no other focus, or when "new session" asked for it.
-// No title and no gear in the window's title bar: the place is the Where pill already, Pi's Settings the rail foot's
-// ⚙, a place's its row's ⋯.
+// The place is the Where pill already, Pi's Settings the rail foot's ⚙, a place's its row's ⋯.
 
 import type { KindName, WorkspaceId } from "@earendil-works/p4/v1";
 import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
-import { useMessages } from "@earendil-works/p4/v1/web";
-import { PluginsPage } from "@earendil-works/p4/v1/web/chrome";
 import { createContext, useContext, useMemo } from "react";
 import styles from "./coding.module.css";
 import { StartComposer } from "./contract.web.ts";
-import { MainHeader } from "./main-header.tsx";
-import { messages } from "./messages.ts";
 
 /** Opens the start screen with its Where preset to a place: "new session" anywhere in the app. */
 export const StartOpener = createContext<(place: WorkspaceId) => void>(() => {});
@@ -21,25 +16,15 @@ export function useNewSession(): ReadonlyMap<KindName, (place: WorkspaceId) => v
 	return useMemo(() => new Map([[SessionWorkspace.name, open]]), [open]);
 }
 
-/** The start screen, its Where preset to `place`. */
+/**
+ * The start screen, its Where preset to `place`: on a session frame's insets, not a screen's, so its composer stands
+ * where a session's does.
+ */
 export function Start({ place }: { readonly place: WorkspaceId }) {
 	return (
-		<div className={styles.screen} data-coding-start="">
-			<div className={styles.hosted}>
+		<div className={`${styles.screen} ${styles.startScreen}`} data-coding-start="">
+			<div className={`${styles.hosted} ${styles.startPlace}`}>
 				<StartComposer place={place} />
-			</div>
-		</div>
-	);
-}
-
-/** The owner's Plugins page in the main area, under a header naming it (`MainHeader`; the page draws no title). */
-export function PluginsScreen() {
-	const { t } = useMessages(messages);
-	return (
-		<div className={styles.screen} data-coding-plugins="">
-			<MainHeader data={{ "data-coding-plugins-header": "" }} mark={null} name={t("plugins")} />
-			<div className={styles.hosted}>
-				<PluginsPage titled="host" />
 			</div>
 		</div>
 	);

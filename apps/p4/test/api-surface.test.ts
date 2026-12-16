@@ -5,7 +5,7 @@
 // base's code imports no plugin and no plugin file is in its static graph (the files only `/v1/testing` and
 // `/v1/testing/page` reach excepted: tests never reload); `package.json` maps the four contract patterns and no
 // plugin's folder takes a facet's name; contract files are `.ts`, a facet's holding only that facet's part. The API's
-// files beside its seven entry files sit in folders by the host that loads them (`shared/`, `server/`, `worker/`,
+// files beside its eight entry files sit in folders by the host that loads them (`shared/`, `server/`, `worker/`,
 // `web/`, `testing/`): a host's folder is reached from no other host's start nor `/v1`, and it and `shared/` import no
 // other host's folder or entry point. An import counts by a relative path and by the base's own package name (resolved
 // through its exports), types included. A plugin's test imports its own plugin's files, `/v1*` (`/v1/testing` included)
@@ -38,10 +38,15 @@ const PRODUCTION = [
 /** p4's package name: its own imports by it resolve through `package.json`'s exports. */
 const PACKAGE = "@earendil-works/p4";
 
-/** `package.json`'s exports, each subpath (or pattern) to its source file. */
-const EXPORTS = JSON.parse(readFileSync(join(APP, "package.json"), "utf8")).exports as Readonly<
-	Record<string, { readonly source: string }>
->;
+/** `package.json`'s exports of modules, each subpath (or pattern) to its source file (the config bases are files). */
+const EXPORTS: Readonly<Record<string, { readonly source: string }>> = Object.fromEntries(
+	Object.entries(
+		JSON.parse(readFileSync(join(APP, "package.json"), "utf8")).exports as Record<
+			string,
+			string | { readonly source: string }
+		>,
+	).filter((entry): entry is [string, { readonly source: string }] => typeof entry[1] === "object"),
+);
 
 /** Every `.ts`, `.tsx` and `.d.ts` file under `dir` (relative to `apps/p4`), `node_modules` and `dist` left out. */
 function sources(dir: string): string[] {
@@ -196,7 +201,7 @@ function relativeTargets(file: string): string[] {
 		.map((spec) => relative(APP, resolve(APP, dirname(file), spec)));
 }
 
-/** The source file an import of p4's own package names (`@earendil-works/p4/v1/notes`), else `undefined`. */
+/** The source file an import of p4's own package names (`@earendil-works/p4/v1/markdown-documents`), else `undefined`. */
 function ownPackageTarget(spec: string): string | undefined {
 	if (spec !== PACKAGE && !spec.startsWith(`${PACKAGE}/`)) return undefined;
 	const subpath = `.${spec.slice(PACKAGE.length)}`;
@@ -205,7 +210,7 @@ function ownPackageTarget(spec: string): string | undefined {
 	for (const [pattern, { source }] of Object.entries(EXPORTS)) {
 		const [before, after] = pattern.split("*") as [string, string | undefined];
 		if (after === undefined || !subpath.startsWith(before) || !subpath.endsWith(after)) continue;
-		// One folder's name: `./v1/server/notes` is the `./v1/server/*` pattern's, not `./v1/*`'s.
+		// One folder's name: `./v1/server/markdown-documents` is the `./v1/server/*` pattern's, not `./v1/*`'s.
 		const name = subpath.slice(before.length, subpath.length - after.length);
 		if (!name.includes("/")) return source.slice(2).replace("*", name);
 	}
@@ -275,7 +280,7 @@ function apiFolder(name: string): string[] {
 }
 
 /**
- * The plugin folder `path` (relative to `apps/p4`) is in: a built-in's (`notes`) or a recipe's (`docs/recipes/rc-team`,
+ * The plugin folder `path` (relative to `apps/p4`) is in: a built-in's (`markdown-documents`) or a recipe's (`docs/recipes/rc-team`,
  * a plugin a third party copies); `undefined` outside them.
  */
 function pluginOf(path: string): string | undefined {
@@ -293,17 +298,17 @@ describe("p4's public API", () => {
 					'import type { A } from "./a.ts";',
 					'const b = await import("./b.ts");',
 					'import "./c.ts";',
-					"export const readNotes = () => import(`../../notes/contract.ts`);",
+					"export const readDocuments = () => import(`../../markdown-documents/contract.ts`);",
 					'export * from "./d.ts";',
 					'type E = typeof import("./e.ts");',
 					'import f = require("./f.ts");',
 				].join("\n"),
 			).sort(),
-			["../../notes/contract.ts", "./a.ts", "./b.ts", "./c.ts", "./d.ts", "./e.ts", "./f.ts"],
+			["../../markdown-documents/contract.ts", "./a.ts", "./b.ts", "./c.ts", "./d.ts", "./e.ts", "./f.ts"],
 		);
 		assert.deepEqual(
 			specifiers(
-				'export const source = `import { NotesKind } from "../../notes/contract.ts";`;\n' +
+				'export const source = `import { DocumentKind } from "../../markdown-documents/contract.ts";`;\n' +
 					"const line = \"import { x } from '../x.ts'\";\n" +
 					// biome-ignore lint/suspicious/noTemplateCurlyInString: a template's source, as text
 					'const nested = `${`import y from "../y.ts"`} ${"from \'../z.ts\'"}`;\n' +
@@ -332,6 +337,7 @@ describe("p4's public API", () => {
 			"index.ts",
 			"server.ts",
 			"testing-page.ts",
+			"testing-register.ts",
 			"testing.ts",
 			"web-kit.ts",
 			"web.ts",
@@ -444,12 +450,8 @@ describe("p4's public API", () => {
 	});
 
 	it("package.json maps the four contract patterns, and no plugin's folder takes a facet's name or the kit's", () => {
-		const exports = JSON.parse(readFileSync(join(APP, "package.json"), "utf8")).exports as Record<
-			string,
-			{ readonly source: string }
-		>;
 		assert.deepEqual(
-			["./v1/*", "./v1/server/*", "./v1/worker/*", "./v1/web/*"].map((pattern) => exports[pattern]?.source),
+			["./v1/*", "./v1/server/*", "./v1/worker/*", "./v1/web/*"].map((pattern) => EXPORTS[pattern]?.source),
 			[
 				"./plugins/*/contract.ts",
 				"./plugins/*/contract.server.ts",

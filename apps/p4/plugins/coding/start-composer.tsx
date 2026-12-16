@@ -15,6 +15,9 @@
 // first send as pending chips, nothing uploaded while the place or the location may still change; once the session is
 // made and its conversation held with Send, they upload into the new session's uploads folder (`FilesAtSend`) and the
 // message goes with them. Their failing fails the first message as any failure after the make.
+//
+// With no model to start with, the person still types: Send keeps the message and only then shows the first-login ask
+// (`FirstLogin`), as a card above the composer, to sign in and send again.
 
 import { Heading, Notice } from "@earendil-works/elanor-react";
 import {
@@ -45,16 +48,29 @@ import {
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
-import { ModelPicker, type SessionModelsHold, useSessionModels } from "@earendil-works/p4/v1/web/providers";
+import {
+	ModelCommands,
+	ModelPicker,
+	type SessionModelsHold,
+	useSessionModels,
+} from "@earendil-works/p4/v1/web/providers";
 import {
 	FirstLogin,
+	LocationCommand,
 	LocationPicker,
+	MakeDefaultCommand,
 	type NearestDefaults,
 	useMainConversation,
 	useNearestDefaults,
 	useSessionAgent,
 } from "@earendil-works/p4/v1/web/sessions";
-import { AttachDrop, Composer, type ComposerHandle, type FilesAtSend } from "@earendil-works/p4/v1/web/transcript";
+import {
+	AttachDrop,
+	Composer,
+	type ComposerHandle,
+	type FilesAtSend,
+	TranscriptColumn,
+} from "@earendil-works/p4/v1/web/transcript";
 import {
 	type RefObject,
 	useCallback,
@@ -69,7 +85,7 @@ import styles from "./coding.module.css";
 import type { StartComposerProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { PlacePicker } from "./place-picker.tsx";
-import { useRailRoot } from "./rail-data.tsx";
+import { useRailRoot, useStartPlace } from "./rail-data.tsx";
 
 /**
  * How a first message ended: sent; not sent because its session takes no message from the reader (gone, archived, no
@@ -195,6 +211,8 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	const root = useRailRoot() ?? place;
 	// Where the session is made: the screen's place until the person picks another.
 	const [where, setWhere] = useState(place);
+	// The rail selects where the session will be made.
+	useStartPlace(where);
 	const held = useWorkspace(where, NO_READ);
 	// What the reader may make there (Present's): a session only where it offers the session kind.
 	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
@@ -222,6 +240,8 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	useEffect(() => {
 		if (gone !== undefined) setTried((now) => (now?.session === gone ? undefined : now));
 	}, [gone, setTried]);
+	// Whether a send found no model: the first-login ask shows from then on.
+	const [askedModel, setAskedModel] = useState(false);
 	const screen = useScreen();
 	const start = startState(held, makes, nearest, offered, kept, t("cantStartHere"), {
 		where,
@@ -241,8 +261,11 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 		if (known.kind === "refused") throw new Error(known.error);
 		// The person picked another place while this send waited for the first one's answers.
 		if (known.where !== asked) throw new Error(t("cantStartHere"));
-		// A session with no model could only fail its first run: the message stays, the picker is right there.
-		if (known.model === null) throw new Error(t("chooseModelFirst"));
+		// A session with no model could only fail its first run: the message stays, the first-login ask shows.
+		if (known.model === null) {
+			setAskedModel(true);
+			throw new Error(t("chooseModelFirst"));
+		}
 		// Tried again here: into the session the failed try made, while it takes the reader's messages; else a session
 		// is made where the screen shows (the kept one's location while it was kept).
 		if (known.kept !== undefined && (await deliver(known.kept, known.where, parts, files, closing, context))) return;
@@ -328,6 +351,18 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	};
 	// The location shown: the person's pick here, else the Defaults' (`null`: This device's home).
 	const shownLocation = location === undefined ? defaults?.location : location;
+	// Where it works, the sentence's second half: the kept session's location read only; else, once known, a pick.
+	const locationPicker =
+		kept.kind === "ready" ? (
+			<LocationPicker look="phrase" value={kept.location} workspace={where} />
+		) : kept.kind !== "none" || shownLocation === undefined ? null : (
+			<LocationPicker
+				look="phrase"
+				onChange={(next) => setPicked({ at: where, location: next })}
+				value={shownLocation}
+				workspace={where}
+			/>
+		);
 	const footer = (
 		<ModelPicker addProvidersAt={where} models={models} onChange={setModel} value={shownModel} variant="ghost" />
 	);
@@ -352,38 +387,55 @@ function StartComposerAt({ place, onStarted }: StartComposerProps) {
 	return (
 		<>
 			<AttachDrop to={composer}>
-				<div className={styles.startComposer} data-coding-start-composer={place}>
-					<div className={styles.startHead}>
-						<PiMark size={52} />
-						<Heading level={2}>{t("whatToDo")}</Heading>
-						<span className={styles.startPlaces}>
-							<PlacePicker onChange={setWhere} root={root} value={where} />
-							{keptSession === undefined ? null : <KeptRead onReport={setKeptReport} session={keptSession} />}
-							{kept.kind === "ready" ? (
-								<LocationPicker look="pill" value={kept.location} workspace={where} />
-							) : kept.kind !== "none" || shownLocation === undefined ? null : (
-								<LocationPicker
-									look="pill"
-									onChange={(next) => setPicked({ at: where, location: next })}
-									value={shownLocation}
-									workspace={where}
-								/>
-							)}
-						</span>
-						{/* Why no session starts at this place (Where stays, to pick another). */}
-						<ErrorLine text={start.kind === "refused" ? start.error : undefined} />
+				<TranscriptColumn>
+					<div className={styles.startComposer} data-coding-start-composer={place}>
+						<ModelCommands models={models} onChange={setModel} value={shownModel ?? null} />
+						<MakeDefaultCommand models={models} value={shownModel} workspace={where} />
+						{kept.kind !== "none" || shownLocation === undefined ? null : (
+							<LocationCommand
+								kind="start"
+								onChange={(next) => setPicked({ at: where, location: next })}
+								value={shownLocation}
+								workspace={where}
+							/>
+						)}
+						<div className={styles.startHead}>
+							{/* 52px: the start screen's placement counts it (`coding.module.css`, `.startPlace`). */}
+							<PiMark size={52} />
+							<Heading level={2}>{t("whatToDo")}</Heading>
+							{/* One sentence: "Start a session in <place> that works in <folder on machine>", wrapping between its halves. */}
+							<span className={styles.startPlaces} data-coding-start-places="">
+								<span className={styles.startPart}>
+									<span className={styles.startWords}>{t("startIn")}</span>
+									<PlacePicker onChange={setWhere} root={root} value={where} />
+								</span>
+								{keptSession === undefined ? null : <KeptRead onReport={setKeptReport} session={keptSession} />}
+								{locationPicker === null ? null : (
+									<span className={styles.startPart}>
+										<span className={styles.startWords}>{t("startWorkingIn")}</span>
+										{locationPicker}
+									</span>
+								)}
+							</span>
+							{/* Why no session starts at this place (Where stays, to pick another). */}
+							<ErrorLine text={start.kind === "refused" ? start.error : undefined} />
+						</div>
+						{askedModel ? (
+							<div className={styles.startLogin} data-coding-start-login="">
+								<FirstLogin workspace={where} />
+							</div>
+						) : null}
+						<Composer
+							draft={`start/${place}`}
+							footer={footer}
+							header={header}
+							location={kept.kind === "ready" ? kept.location : shownLocation}
+							ref={composer}
+							send={send}
+							where={writes}
+						/>
 					</div>
-					<FirstLogin workspace={where} />
-					<Composer
-						draft={`start/${place}`}
-						footer={footer}
-						header={header}
-						location={kept.kind === "ready" ? kept.location : shownLocation}
-						ref={composer}
-						send={send}
-						where={writes}
-					/>
-				</div>
+				</TranscriptColumn>
 			</AttachDrop>
 			{/* Outside the composer's tokens' subtree: a reload of their plugin never remounts a send under way. */}
 			{firsts.map((first) => (

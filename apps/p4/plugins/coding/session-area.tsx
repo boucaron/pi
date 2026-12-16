@@ -1,15 +1,18 @@
-// A session's area (target §20, "The session frame"): under the session's header, the transcript and every view
-// opened in it (a side entry of `SessionParts`, a thing by its id), from the area's moves (`area-moves.ts`). On a
-// desktop it is the layout plugin's pane grid (`PaneLayout`): the transcript alone at first, never closable; views as
-// tabs and panes the person drags, splits and resizes. On a phone one view shows at a time under the session's strip
-// (`session-strip.tsx`). A side entry renders over its piece; a thing is shown where it lives where the reader is let
-// in there, else seen from the session (`thing-place.ts`), by the view order, as a tab resolves it (its kind's view,
-// else its Settings face), "Not available" (naming nothing) while the reader may not see it. A view's title is its
-// entry's own for its piece (an open file's name), else its entry's, or the thing's name (its path rows' last); its
-// tab's icon the transcript's, an entry's own, none for a thing (a pending tab, the tree's, the layout draws in
-// italics and keeps by itself); a view shown to the person counts as seen. A thing whose view keeps mounted (its
-// kind's view declares `keepMounted`) is kept mounted, hidden, while another view shows, from its first drawing on: its
-// view tells the area once the order picked it (`Pane.keepMounted`).
+// A session's area (target §20, "The session frame"): under the session's header, the transcript and every view opened
+// in it (a side entry of `SessionParts`, a thing by its id), from the area's moves (`area-moves.ts`). On a desktop it
+// is the layout plugin's pane grid (`PaneLayout`): the transcript alone at first, never closable; views as tabs and
+// panes the person drags, splits and resizes, each group's tabs ending in a "+" adding a view from that group
+// (`add-view.tsx`) and a button bringing back one of the session's things there (`recall-things.tsx`). On a phone one
+// view shows at a time under the session's strip (`session-strip.tsx`), its views followed by a "+" chip. A side entry
+// renders over its piece; a thing is shown where it lives where the reader is let in there, else seen from the session
+// (`thing-place.ts`), by the view order, as a tab resolves it (its kind's view, else its Settings face), "Not
+// available" (naming nothing) while the reader may not see it. A view's title is its entry's name for it from what the
+// page holds (its `tabName`: a subagent's name) once reported, else its entry's own for its piece (an open file's
+// name), else its entry's, or the thing's name (its path rows' last); its tab's icon the transcript's, an entry's own,
+// none for a thing (a pending tab, the tree's, the layout draws in italics and keeps by itself); a view shown to the
+// person counts as seen. A thing whose view keeps mounted (its kind's view declares `keepMounted`) is kept mounted,
+// hidden, while another view shows, from its first drawing on: its view tells the area once the order picked it
+// (`Pane.keepMounted`).
 
 import { Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId, ThingId } from "@earendil-works/p4/v1";
@@ -27,20 +30,24 @@ import {
 	useMessageText,
 } from "@earendil-works/p4/v1/web";
 import { useViewOrder } from "@earendil-works/p4/v1/web/kit";
-import { type Pane, type PaneId, PaneLayout } from "@earendil-works/p4/v1/web/layout";
-import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
+import { type Pane, type PaneGroupId, type PaneId, PaneLayout } from "@earendil-works/p4/v1/web/layout";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
+import { AddViewButton, AddViewChip, addable } from "./add-view.tsx";
 import { TRANSCRIPT, viewEntries } from "./area-grid.ts";
 import type { AreaActions, AreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
 import { messages } from "./messages.ts";
+import { RecallThingsButton, recallable } from "./recall-things.tsx";
 import type { SidePart } from "./session-parts.ts";
 import { SessionStrip } from "./session-strip.tsx";
+import type { SessionThingRows } from "./session-things.tsx";
 import { codingManage } from "./settings-route.tsx";
 import { useThingPlace } from "./thing-place.ts";
 
 /**
  * Session `session`'s area of `conversation` (`undefined` until the main one is known: its side entries wait for it)
- * from `moves`, the registry's side `entries`, `transcript` the transcript with its composer, and `stripEnd` what the
+ * from `moves`, the registry's side `entries` and those its "+" menus offer (`menu`), the session's `things` its
+ * groups' recall buttons offer on a desktop, `transcript` the transcript with its composer, and `stripEnd` what the
  * phone's strip ends with (Things · N).
  */
 export const SessionArea = memo(function SessionArea({
@@ -48,6 +55,8 @@ export const SessionArea = memo(function SessionArea({
 	conversation,
 	moves,
 	entries,
+	menu,
+	things,
 	transcript,
 	stripEnd,
 }: {
@@ -55,6 +64,8 @@ export const SessionArea = memo(function SessionArea({
 	readonly conversation: ConversationKey | undefined;
 	readonly moves: AreaMoves;
 	readonly entries: readonly SidePart[];
+	readonly menu: readonly SidePart[];
+	readonly things: SessionThingRows;
 	readonly transcript: ReactNode;
 	readonly stripEnd?: ReactNode;
 }) {
@@ -63,10 +74,26 @@ export const SessionArea = memo(function SessionArea({
 	const { grid, focused, act } = moves;
 	const names = useReported<string>();
 	const kept = useReported<boolean>();
+	const offered = useMemo(() => addable(menu, moves.openParts), [menu, moves.openParts]);
+	const recalled = useMemo(() => recallable(things, moves.openThings), [things, moves.openThings]);
+	const groupEnd = useCallback(
+		(group: PaneGroupId) => (
+			<>
+				<AddViewButton entries={offered} group={group} onAdd={act.add} />
+				<RecallThingsButton group={group} onAdd={act.add} things={recalled} />
+			</>
+		),
+		[offered, recalled, act],
+	);
+	// Each view with its entry (a side entry's; none for a thing), found once a render: the panes and the names use it.
+	const views = viewEntries(grid).map(([pane, view]) => ({
+		pane,
+		view,
+		entry: view.kind === "part" ? entries.find((each) => each.part === view.part) : undefined,
+	}));
 	const panes: Pane[] = [
 		{ pane: TRANSCRIPT, title: t("chat"), icon: ChatBubbleIcon, closable: false, content: transcript },
-		...viewEntries(grid).flatMap(([pane, view]): Pane[] => {
-			const entry = view.kind === "part" ? entries.find((each) => each.part === view.part) : undefined;
+		...views.flatMap(({ pane, view, entry }): Pane[] => {
 			if (view.kind === "part" && entry === undefined) return [];
 			return [
 				{
@@ -74,7 +101,7 @@ export const SessionArea = memo(function SessionArea({
 					title:
 						entry === undefined
 							? (names.of.get(pane) ?? t("loading"))
-							: (entry.tabTitle(view.piece) ?? text(entry.title)),
+							: (names.of.get(pane) ?? entry.tabTitle(view.piece) ?? text(entry.title)),
 					icon: entry?.icon,
 					closable: true,
 					unseen: grid.unseen.includes(pane),
@@ -97,16 +124,34 @@ export const SessionArea = memo(function SessionArea({
 	];
 	return (
 		<div className={styles.area} data-coding-area={focused}>
-			{viewEntries(grid).map(([pane, view]) =>
-				view.kind === "thing" ? (
-					<ThingName key={pane} onName={names.set} pane={pane} session={session} thing={view.thing} />
-				) : null,
-			)}
+			{views.map(({ pane, view, entry }) => {
+				if (view.kind === "thing")
+					return <ThingName key={pane} onName={names.set} pane={pane} session={session} thing={view.thing} />;
+				const reporter = entry?.tabName;
+				return reporter === undefined ? null : (
+					<PartName
+						key={pane}
+						onName={names.set}
+						pane={pane}
+						piece={view.piece}
+						reporter={reporter}
+						session={session}
+					/>
+				);
+			})}
 			{moves.narrow ? (
-				<SessionStrip act={act} end={stripEnd} focused={focused} panes={panes} tree={grid.tree} />
+				<SessionStrip
+					act={act}
+					add={offered.length === 0 ? undefined : <AddViewChip entries={offered} onAdd={act.add} />}
+					end={stripEnd}
+					focused={focused}
+					panes={panes}
+					tree={grid.tree}
+				/>
 			) : (
 				<PaneLayout
 					focused={focused}
+					groupEnd={groupEnd}
 					onChange={act.arrange}
 					onClose={act.close}
 					onFocus={act.focus}
@@ -173,6 +218,25 @@ function ThingName({
 	useEffect(() => onName(pane, name), [pane, name, onName]);
 	useEffect(() => () => onName(pane, undefined), [pane, onName]);
 	return null;
+}
+
+/** A side entry's tab name from what the page holds (its `tabName`), reported to `onName` by pane; dropped as it goes. */
+function PartName({
+	pane,
+	session,
+	piece,
+	reporter: Reporter,
+	onName,
+}: {
+	readonly pane: PaneId;
+	readonly session: SessionId;
+	readonly piece: readonly string[];
+	readonly reporter: NonNullable<SidePart["tabName"]>;
+	readonly onName: (pane: PaneId, name: string | undefined) => void;
+}) {
+	const report = useCallback((name: string | undefined) => onName(pane, name), [pane, onName]);
+	useEffect(() => () => onName(pane, undefined), [pane, onName]);
+	return <Reporter onName={report} piece={piece} session={session} />;
 }
 
 /**

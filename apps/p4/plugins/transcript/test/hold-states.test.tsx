@@ -77,6 +77,7 @@ const transcriptParts = () => ({
 	models: new ConversationModels(FRAMES),
 	heights: new KeptHeights(),
 	estimator: new RowEstimator(),
+	visits: new Map(),
 });
 
 describe("a conversation's hold that failed", () => {
@@ -89,11 +90,7 @@ describe("a conversation's hold that failed", () => {
 	afterEach(() => page.close(context));
 
 	it("the transcript says why, not that the reader can't read it", async () => {
-		const parts = {
-			models: new ConversationModels(FRAMES),
-			heights: new KeptHeights(),
-			estimator: new RowEstimator(),
-		};
+		const parts = transcriptParts();
 		page.render(<TranscriptView session={sessionOf(session)} conversation={conversation} parts={parts} />);
 		await waitFor(() => assert.ok(document.querySelector("[data-transcript-failed] [data-error-line]") !== null));
 		assert.ok(document.querySelector("[data-transcript-denied]") === null, "no denied state");
@@ -116,6 +113,7 @@ function feed(admit: Admit<typeof AgentConversation, P4Principal>): StandIn {
 				AgentConversation,
 				(params) => ({
 					view: () => constant(null),
+					returned: () => constant([]),
 					entries: (args, ctx) =>
 						calls.answer({ contract: AgentConversation.name, params, method: "entries", args }, ctx),
 					image: (args, ctx) =>
@@ -124,9 +122,12 @@ function feed(admit: Admit<typeof AgentConversation, P4Principal>): StandIn {
 						calls.answer({ contract: AgentConversation.name, params, method: "submit", args }, ctx),
 					withdraw: (args, ctx) =>
 						calls.answer({ contract: AgentConversation.name, params, method: "withdraw", args }, ctx),
-					end: (args, ctx) => calls.answer({ contract: AgentConversation.name, params, method: "end", args }, ctx),
+					take: (args, ctx) =>
+						calls.answer({ contract: AgentConversation.name, params, method: "take", args }, ctx),
+					compact: (args, ctx) =>
+						calls.answer({ contract: AgentConversation.name, params, method: "compact", args }, ctx),
 					abort: (ctx) =>
-						calls.answer({ contract: AgentConversation.name, params, method: "abort", args: null }, ctx),
+						calls.answer({ contract: AgentConversation.name, params, method: "abort", args: undefined }, ctx),
 				}),
 				{ admit },
 			),

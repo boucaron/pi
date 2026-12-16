@@ -1,6 +1,7 @@
 // The hooks probe's page (the things layer's page hooks' browser tests): the bell's page entry (`thingPage`, one view)
 // and the page's one slot showing one hook, chosen by the address's `?probe=`: `view` (thing `t` in `w` through
-// `ThingPart` with `part=`: its kind's registered view as its holder draws it, the kind from `Locate`), `thing`
+// `ThingPart` with `part=`: its kind's registered view as its holder draws it, the kind from `Locate`; `views`: two of
+// them side by side, as two panes showing one thing), `thing`
 // (`useThing` of the bell `t` in `w`), `workspace` (`useWorkspace(w)`), `names` (`useNames`), `agent` (`n` components
 // naming session `s` through its own hold, `useWorkspace(s)`, "an agent" until it is ready), `action`
 // (`useAction` on the bell), `texts` (`useMessageText` and `useErrorText`), `events` (`useEvents` on the bell's
@@ -24,6 +25,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import {
+	command,
 	type Held,
 	PageConnection,
 	SettingsIcon,
@@ -44,7 +46,7 @@ import {
 import { PageRoot, useRoute } from "@earendil-works/p4/v1/web/kit";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { BellKind, messages, PARTIAL } from "./contract.ts";
-import { FreshProbe, IdentityProbe, LoopsProbe } from "./identity.tsx";
+import { FreshProbe, IdentityProbe, LoopsProbe, Ring } from "./identity.tsx";
 import { hooksProbePlugin } from "./plugin.ts";
 
 /** A hold reading no member. */
@@ -74,6 +76,7 @@ const seen = {
 Object.assign(globalThis, { hooksProbe: seen });
 
 export default defineFacet((_host, self) => {
+	command(self, Ring);
 	self.contribute(PageRoot, HooksProbe);
 	thingPage(self, BellKind, {
 		title: messages.message("kindTitle"),
@@ -116,6 +119,17 @@ function Probe({ query }: { readonly query: URLSearchParams }) {
 	switch (query.get("probe")) {
 		case "view":
 			return <ThingPart workspace={w} thing={t} part={(query.get("part") ?? "") as ViewId} />;
+		case "views":
+			return (
+				<div style={{ display: "flex", gap: 8 }}>
+					<div data-pane="1" style={{ flex: 1, height: 300 }}>
+						<ThingPart workspace={w} thing={t} part={(query.get("part") ?? "") as ViewId} />
+					</div>
+					<div data-pane="2" style={{ flex: 1, height: 300 }}>
+						<ThingPart workspace={w} thing={t} part={(query.get("part") ?? "") as ViewId} />
+					</div>
+				</div>
+			);
 		case "thing":
 			return <ThingState workspace={w} thing={t} />;
 		case "workspace":

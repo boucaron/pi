@@ -82,7 +82,7 @@ export function browserSelection(
 
 /** Whether `file` (a repository path) is p4's shared test code: under `test/`, but not a test file itself. */
 function sharedTestCode(file: string): boolean {
-	return file.startsWith("apps/p4/test/") && !/\.test\.tsx?$/.test(file) && file !== "apps/p4/test/timings.json";
+	return file.startsWith("apps/p4/test/") && !/\.test\.tsx?$/.test(file);
 }
 
 /** The plugin a file of apps/p4 belongs to (`plugins/<p>/…`), or undefined. */
@@ -134,7 +134,7 @@ const CONTRACTS: Readonly<Record<string, string>> = {
 };
 
 /** The base's own entry points under `@earendil-works/p4/v1/`, which are no plugin's. */
-const BASE_ENTRIES = new Set(["server", "worker", "web", "web/kit", "testing", "testing/page"]);
+const BASE_ENTRIES = new Set(["server", "worker", "web", "web/kit", "testing", "testing/page", "testing/register"]);
 
 /** `specifier` imported by `from` (both of apps/p4) as a path of apps/p4, or undefined when it is no file of p4's. */
 function resolveImport(from: string, specifier: string): string | undefined {

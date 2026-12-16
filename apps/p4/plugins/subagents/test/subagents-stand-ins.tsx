@@ -18,12 +18,15 @@ import { pathTo } from "../../../test/page-tools.ts";
 
 /**
  * A host a case runs in: the session's own view, or the coding app's frame; `header` where its header (the subagent's
- * breadcrumb) is: in the view, or in the window's title bar.
+ * breadcrumb) is, in the view; the coding app's frame has none (the window's title bar names no screen: the way back
+ * to main is the subagents bar, the rail and Back).
  */
 export type Host = {
 	readonly name: string;
 	readonly root: string;
-	readonly header: string;
+	readonly header: string | undefined;
+	/** Whether it shows the session with an area (tabs): a subagent's row, chip and sender line open its tab there. */
+	readonly area: boolean;
 	/** The address of Deploy fix in this host, with `piece` (`/-/~c/<conversation>`: a subagent's). */
 	readonly address: (piece: string) => string;
 };
@@ -34,12 +37,14 @@ export const HOSTS: readonly Host[] = [
 		name: "the session's own view",
 		root: "[data-transcript-session]",
 		header: "[data-transcript-session]",
+		area: false,
 		address: (piece) => pathTo([PI, P3, DEPLOY_FIX], `${piece}?view=pi.transcript.session`),
 	},
 	{
 		name: "the coding app's frame",
 		root: "[data-coding-session]",
-		header: "[data-title-bar]",
+		header: undefined,
+		area: true,
 		address: (piece) => pathTo([PI, P3, DEPLOY_FIX], `${piece}?app=pi.coding.app`),
 	},
 ];

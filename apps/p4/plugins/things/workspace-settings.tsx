@@ -4,27 +4,22 @@
 // face's own state, never stored or in the address. A reader inert here (only on the path to where they are present)
 // sees nothing.
 
-import { Button, Stack, Text } from "@earendil-works/elanor-react";
+import { Button, Text } from "@earendil-works/elanor-react";
 import {
 	compareNames,
-	DefaultApp,
 	type KindName,
 	type KindView,
 	type ManagedRow,
 	type OpensWith,
 	type ThingId,
 	ThingKindsView,
-	type ViewId,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import {
-	type Access,
 	ActionRow,
 	AddIcon,
 	AddThing,
-	Apps,
 	ArchiveIcon,
-	CheckIcon,
 	ChevronRightIcon,
 	ChoiceRow,
 	DeleteIcon,
@@ -33,13 +28,11 @@ import {
 	MoveDialog,
 	overrideStateOf,
 	PiSettings,
-	type RegisteredApp,
 	RowHeading,
 	RowList,
 	RowNote,
 	RowSheet,
 	type SettingsManage,
-	SheetFrame,
 	SwitchRow,
 	useAction,
 	useHeld,
@@ -61,14 +54,13 @@ import {
 	type KindGroup,
 	type More,
 	type RowData,
-	useDialog,
 	useOpenThing,
 	type WorkspaceFaceShown,
 	WorkspacePages,
 	workspaceFaceOf,
 } from "@earendil-works/p4/v1/web/kit";
-import { memo, type ReactNode, useContext, useMemo, useState } from "react";
-import { SettingsNavigation } from "./contract.web.ts";
+import { memo, type ReactNode, useMemo, useState } from "react";
+import { AccountRows } from "./account-rows.tsx";
 import { ErrorLine } from "./error-line.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
@@ -123,7 +115,6 @@ function Face({
 	const kinds = kindsView.kind === "ready" ? kindsView.held.data.kinds : undefined;
 	const pages = useRegistry(WorkspacePages);
 	const me = useMe();
-	const navigation = useContext(SettingsNavigation);
 	const links = useLinks();
 	const [adding, setAdding] = useState(false);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
@@ -149,8 +140,14 @@ function Face({
 	const owner = me?.kind === "person" && me.owner;
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
-			{navigation === "parent" ? <SettingsUp to={parent} /> : null}
+			<SettingsUp to={parent} />
 			{titled === "host" ? null : <Head parent={parentName} workspace={workspace} />}
+			{pi && me?.kind === "person" ? (
+				<>
+					<RowHeading>{t("you")}</RowHeading>
+					<AccountRows />
+				</>
+			) : null}
 			{shown === undefined ? null : (
 				<>
 					<RowHeading>{t("things")}</RowHeading>
@@ -163,6 +160,7 @@ function Face({
 							rows={shown.rows}
 							workspace={workspace}
 						/>
+						{pi && owner ? <PiSettingsRows section="things" /> : null}
 						{ready?.can.make === undefined ? null : (
 							<ActionRow
 								data={{ "data-things-new-here": "" }}
@@ -601,20 +599,16 @@ const HiddenHere = memo(function HiddenHere({
 	);
 });
 
-/** Pi's "This Pi" group for its owners: Start app, then the rows plugins contribute. */
+/** Pi's "This Pi" group for its owners: plugin settings and Pi-wide lists. */
 function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 	const { t } = useMessages(page);
-	const rows = useRegistry(PiSettings) ?? [];
 	return (
 		<>
 			<RowHeading>
 				{t("thisPi")} · {t("ownersOnly")}
 			</RowHeading>
 			<RowList data={{ "data-things-this-pi": "" }}>
-				<StartAppRow />
-				{rows.map(({ key, component: Row }) => (
-					<Row key={key} />
-				))}
+				<PiSettingsRows />
 				<AllPeopleRow />
 				<AllGroupsRow pi={pi} />
 				<AllLinksRow />
@@ -623,78 +617,9 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 	);
 }
 
-/** The start app (`DefaultApp`): the app home draws for everyone whose address names none; its sheet the global apps. */
-function StartAppRow() {
-	const { t } = useMessages(page);
-	const text = useMessageText();
-	const apps = useRegistry(Apps);
-	const held = useHeld(DefaultApp, {}, APP);
-	const current = held.kind === "ready" ? held.held.data.app : undefined;
-	const setter = held.kind === "ready" ? held.held.can.set : undefined;
-	const [picking, setPicking] = useState(false);
-	const listed = [...(apps?.byId.values() ?? [])].map(({ value }) => value).filter((app) => app.listed);
-	const app = listed.find((each) => each.id === current);
-	return (
-		<>
-			<ValueRow
-				data={{ "data-things-start-app": "" }}
-				label={t("startApp")}
-				onChoose={setter === undefined ? undefined : () => setPicking(true)}
-				value={app === undefined ? "" : text(app.title)}
-			/>
-			{picking && setter !== undefined ? (
-				<StartAppSheet current={current} listed={listed} onClose={() => setPicking(false)} setter={setter} />
-			) : null}
-		</>
-	);
-}
-
-/**
- * The start app's sheet, one per opening: a pick closes this opening's sheet once the server took it (never one opened
- * since), the picks held while one is out.
- */
-function StartAppSheet({
-	current,
-	listed,
-	setter,
-	onClose,
-}: {
-	readonly current: ViewId | null | undefined;
-	readonly listed: readonly RegisteredApp[];
-	readonly setter: Access<typeof DefaultApp, "set">;
-	readonly onClose: () => void;
-}) {
-	const { t } = useMessages(page);
-	const text = useMessageText();
-	const { sheet, open } = useDialog(onClose);
-	const action = useAction(setter);
-	if (!open) return null;
-	const pick = async (app: ViewId) => {
-		const result = await action.run((ctx) => setter.setApp({ app }, ctx));
-		if (result.kind === "done") sheet.close();
-	};
-	return (
-		<SheetFrame onClose={sheet.close} title={t("startApp")}>
-			<Stack gap="small">
-				<Text>{t("startAppLine")}</Text>
-				<RowList>
-					{listed.map((each) => (
-						<ChoiceRow
-							current={each.id === current}
-							data={{ "data-things-start-app-choice": each.id }}
-							disabled={action.pending}
-							end={each.id === current ? <CheckIcon /> : undefined}
-							Icon={each.icon}
-							key={each.id}
-							name={text(each.title)}
-							onChoose={each.id === current ? undefined : () => pick(each.id)}
-						/>
-					))}
-				</RowList>
-				<ErrorLine text={action.error} />
-			</Stack>
-		</SheetFrame>
-	);
+function PiSettingsRows({ section }: { readonly section?: "things" }) {
+	const rows = useRegistry(PiSettings) ?? [];
+	return rows.filter((row) => row.section === section).map(({ key, component: Row }) => <Row key={key} />);
 }
 
 /**
@@ -851,9 +776,6 @@ function Manage({
 
 /** What the face reads of the kinds' data. */
 const KINDS = ["kinds"] as const;
-
-/** What the Start app row reads of the install's default. */
-const APP = ["app"] as const;
 
 /** A hold reading no member. */
 const NO_READ = [] as const;

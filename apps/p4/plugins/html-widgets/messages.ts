@@ -5,7 +5,6 @@ import { htmlWidgetsPlugin } from "./plugin.ts";
 /** The HTML widgets plugin's texts, by key. */
 export const messages = htmlWidgetsPlugin.messages({
 	en: {
-		plugin: "HTML widgets",
 		kindTitle: "Widget",
 		view: "Widget",
 		tickRead: "Read",
@@ -23,5 +22,7 @@ export const messages = htmlWidgetsPlugin.messages({
 		editNotUnique: "A replacement's text is in the widget more than once.",
 		editEmpty: "The changes would leave the widget empty.",
 		tooLarge: "The widget would be larger than 2 MiB.",
+		stateRefused: "The widget's change of its state is not valid.",
+		stateTooLarge: "The widget's state would be larger than 1 MiB.",
 	},
 });
