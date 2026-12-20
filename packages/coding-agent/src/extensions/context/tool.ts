@@ -15,6 +15,7 @@ import {
 	buildContextBranchView,
 	CONTEXT_ITEM_KINDS,
 	CONTEXT_ITEM_STATES,
+	type ContextBranchView,
 	type ContextItem,
 	type ContextItemKind,
 	type ContextItemState,
@@ -182,7 +183,7 @@ export function createContextToolDefinition(
 					offset: params.offset ?? 0,
 					kind: params.kind,
 				});
-			if (params.action === "search") return searchResult(view, params);
+			if (params.action === "search") return searchResult(view, params, currentAttemptIds(view, toolCallId));
 
 			const { api } = options;
 			if (!api) throw new Error("the context tool was registered without an extension API");
@@ -402,9 +403,14 @@ function sizeLines(
  * At most `size` matching items of the branch, oldest first: the oldest items are the usual dead ends, so
  * they are the ones kept. `offset` pages past the window already seen, and `kind` and `state` narrow the items
  * before any matching, so every count names the filtered set. Omitted items stay in by default — recovering
- * what was dropped is what search is for.
+ * what was dropped is what search is for. The attempt that is running now is never a candidate: its own text,
+ * thinking, and arguments can carry the query, and reporting them back is a self-hit nobody wants to prune.
  */
-function searchResult(view: ReturnType<typeof buildContextBranchView>, params: ContextToolParams): ContextToolResult {
+function searchResult(
+	view: ReturnType<typeof buildContextBranchView>,
+	params: ContextToolParams,
+	running: readonly string[],
+): ContextToolResult {
 	// Collapsed like item text before matching, so a newline or a double space in the query still matches, and the reported query stays one line.
 	const normalized = normalizeQuery(params.query ?? "");
 	if (normalized === "") throw new Error('action "search" requires a non-empty query');
@@ -419,8 +425,12 @@ function searchResult(view: ReturnType<typeof buildContextBranchView>, params: C
 		kind: params.kind,
 		state: params.state,
 	};
+	// The running attempt leaves the candidates before any matching, so the totals and occurrences name the searched set.
+	const excluded = new Set(running);
+	const candidates = excluded.size === 0 ? view.items : view.items.filter((item) => !excluded.has(item.id));
+	const searched: ContextBranchView = { ...view, items: candidates };
 	// Nothing matching at all is reported against the query and its filters; matches the offset walked past are reported as a position in them.
-	const { hits, matchedItems } = searchItems(view, normalized, request);
+	const { hits, matchedItems } = searchItems(searched, normalized, request);
 	const lines =
 		matchedItems === 0
 			? [noMatchLine(normalized, request)]

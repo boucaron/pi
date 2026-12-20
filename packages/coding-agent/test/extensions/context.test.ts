@@ -786,6 +786,50 @@ describe("context tool edits", () => {
 		expect(listed.text).not.toContain("api keys");
 	});
 
+	it("does not search the attempt that is running now", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("go"));
+		// The running attempt carries the query in its own thinking and in the arguments it just wrote.
+		sessionManager.appendMessage(
+			assistantMessage(
+				"working",
+				[toolCall("call_current", "context", { action: "search", query: "zebra" })],
+				"the zebra stripes",
+			),
+		);
+
+		const { text } = await execute(
+			sessionManager,
+			{ action: "search", query: "zebra" },
+			{ toolCallId: "call_current" },
+		);
+
+		expect(text).toBe('No matches for "zebra".');
+	});
+
+	it("still searches an earlier attempt carrying the same text", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("go"));
+		const earlierId = sessionManager.appendMessage(
+			assistantMessage("looking", [toolCall("call_1", "bash")], "the zebra stripes"),
+		);
+		sessionManager.appendMessage(toolResultMessage("call_1", "no stripe here", false));
+		sessionManager.appendMessage(
+			assistantMessage("working again", [toolCall("call_current", "context", { action: "search", query: "zebra" })]),
+		);
+
+		const { text } = await execute(
+			sessionManager,
+			{ action: "search", query: "zebra" },
+			{ toolCallId: "call_current" },
+		);
+
+		// Only the earlier attempt matches: the running one carries the query in its arguments, but it is not searched.
+		expect(text).toContain(`${earlierId} (1 occurrence) assistant [projected] | `);
+		expect(text).toContain(">>zebra<<");
+		expect(text.split("\n").length).toBe(1);
+	});
+
 	it("pages past the hits already shown with offset", async () => {
 		const sessionManager = SessionManager.inMemory();
 		for (let index = 0; index < 20; index++)
