@@ -1,4 +1,13 @@
-import type { AssistantMessage, ToolCall, ToolResultMessage, Usage, UserMessage } from "@earendil-works/pi-ai";
+import type {
+	AssistantMessage,
+	JsonObject,
+	TextContent,
+	ThinkingContent,
+	ToolCall,
+	ToolResultMessage,
+	Usage,
+	UserMessage,
+} from "@earendil-works/pi-ai";
 import { validateToolArguments } from "@earendil-works/pi-ai/utils/validation";
 import { describe, expect, it } from "vitest";
 import type { ContextEditInput, ContextUsage, ExtensionToolContext } from "../../src/core/extensions/types.ts";
@@ -15,6 +24,7 @@ import {
 	createContextToolDefinition,
 	MAX_LIST_ITEMS,
 	MAX_OMIT_TARGETS,
+	MAX_QUERY_CHARS,
 	MAX_REPLACEMENT_CHARS,
 	MAX_RESTORE_TARGETS,
 } from "../../src/extensions/context/tool.ts";
@@ -33,10 +43,14 @@ function userMessage(text: string): UserMessage {
 	return { role: "user", content: [{ type: "text", text }], timestamp: 1 };
 }
 
-function assistantMessage(text: string, toolCalls: ToolCall[] = []): AssistantMessage {
+/** An assistant entry: what it said, the calls it made, and — when given — the thinking it did before them. */
+function assistantMessage(text: string, toolCalls: ToolCall[] = [], thinking?: string): AssistantMessage {
+	const blocks: (TextContent | ThinkingContent | ToolCall)[] = [];
+	if (thinking !== undefined) blocks.push({ type: "thinking", thinking });
+	blocks.push({ type: "text", text }, ...toolCalls);
 	return {
 		role: "assistant",
-		content: [{ type: "text", text }, ...toolCalls],
+		content: blocks,
 		api: "openai_responses",
 		provider: "openai",
 		model: "gpt-5",
@@ -46,8 +60,9 @@ function assistantMessage(text: string, toolCalls: ToolCall[] = []): AssistantMe
 	};
 }
 
-function toolCall(id: string, name: string): ToolCall {
-	return { type: "toolCall", id, name, arguments: { path: "a.ts" } };
+// `arguments` is a reserved parameter name in strict mode, so the caller's arguments arrive as `args`.
+function toolCall(id: string, name: string, args: JsonObject = { path: "a.ts" }): ToolCall {
+	return { type: "toolCall", id, name, arguments: args };
 }
 
 function toolResultMessage(toolCallId: string, text: string, isError: boolean): ToolResultMessage {
@@ -189,8 +204,9 @@ describe("context items", () => {
 		]);
 		expect(view.items.map((item) => item.editable)).toEqual([false, true, true, true, true, false, false]);
 		expect(view.items.find((item) => item.id === compactionId)?.state).toBe("projected");
-		// entryById holds only the entries an edit may target.
+		// entryById holds only the entries an edit may target; listEntryById holds every listed item, so search reaches all of them.
 		expect([...view.entryById.keys()]).toEqual(view.items.filter((item) => item.editable).map((item) => item.id));
+		expect([...view.listEntryById.keys()]).toEqual(view.items.map((item) => item.id));
 	});
 });
 
@@ -568,7 +584,7 @@ describe("context tool edits", () => {
 
 		const { text, details } = await execute(sessionManager, { action: "search", query: "COMMAND" });
 
-		expect(text).toContain("tool_result bash (error) [projected] | ");
+		expect(text).toContain("(1 occurrence) tool_result bash (error) [projected] | ");
 		expect(text).toContain(">>command<< not found");
 		expect(details).toEqual({ omitted: [], replaced: [], restored: [], tokensFreed: 0 });
 	});
@@ -581,11 +597,141 @@ describe("context tool edits", () => {
 		expect(text).toBe('No matches for "zzz".');
 	});
 
+	it("matches a query whose whitespace differs from the item's", async () => {
+		const sessionManager = SessionManager.inMemory();
+		// Item text is collapsed to one line, so a query carrying the break or the double space has to be collapsed too.
+		sessionManager.appendMessage(userMessage("run the tests\nquietly"));
+
+		const newline = await execute(sessionManager, { action: "search", query: "tests\nquietly" });
+		expect(newline.text).toContain(">>tests quietly<<");
+		expect(newline.text).not.toContain("No matches");
+
+		const doubled = await execute(sessionManager, { action: "search", query: "tests   quietly" });
+		expect(doubled.text).toContain(">>tests quietly<<");
+		expect(doubled.text).not.toContain("No matches");
+	});
+
+	it("reports the query collapsed to one line when nothing matched", async () => {
+		const sessionManager = createSession();
+
+		const { text } = await execute(sessionManager, { action: "search", query: "zzz\n   zzz" });
+
+		expect(text).toBe('No matches for "zzz zzz".');
+	});
+
+	it("counts every occurrence of the query in one item", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("needle needle and needle again"));
+		sessionManager.appendMessage(userMessage("one needle"));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "needle" });
+
+		expect(text).toContain("(3 occurrences)");
+		expect(text).toContain("(1 occurrence)");
+		// One hit line per item, so three occurrences in one item stay one line.
+		expect(text.split("\n").length).toBe(2);
+	});
+
+	it("counts overlapping repeats as one occurrence", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("aaa"));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "aa" });
+
+		// Counting continues where the first match ends, so "aaa" carries "aa" once, not twice.
+		expect(text).toContain("(1 occurrence)");
+		expect(text).toContain(">>aa<<a");
+	});
+
+	it("marks matches in the item's own case when lowercasing changes code-unit counts", async () => {
+		const sessionManager = SessionManager.inMemory();
+		// "İ" lowercases to i plus a combining dot — two code units — so an index found on lowered text drifts from the original.
+		sessionManager.appendMessage(userMessage("İ İstanbul"));
+		sessionManager.appendMessage(userMessage("İstanbula"));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "İstanbul" });
+
+		// Without the correction the first marker starts mid-match and surrounds only its tail: "İ İ>>stanbul<<".
+		expect(text).toContain("| İ >>İstanbul<<");
+		// And the second item's marked span would run past the match: ">>İstanbula<<" instead of stopping before the trailing "a".
+		expect(text).toContain("| >>İstanbul<<a");
+	});
+
+	it("searches read-only items and labels them read-only", async () => {
+		const { sessionManager, compactionId } = createSessionWithReadOnlyEntries();
+
+		const summary = await execute(sessionManager, { action: "search", query: "earlier work" });
+		expect(summary.text).toContain(`${compactionId} (1 occurrence) compaction [read-only] | `);
+		expect(summary.text).toContain(">>earlier work<<");
+
+		const system = await execute(sessionManager, { action: "search", query: "be concise" });
+		expect(system.text).toContain("system [read-only]");
+
+		const bash = await execute(sessionManager, { action: "search", query: "a.ts b.ts" });
+		expect(bash.text).toContain("bash_execution [read-only]");
+	});
+
+	it("refuses to omit or replace a read-only item search just found", async () => {
+		const { sessionManager, compactionId } = createSessionWithReadOnlyEntries();
+
+		const found = await execute(sessionManager, { action: "search", query: "earlier work" });
+		expect(found.text).toContain(`${compactionId} (1 occurrence) compaction [read-only]`);
+
+		await expect(execute(sessionManager, { action: "omit", targets: [compactionId] })).rejects.toThrow(
+			/are not editable/,
+		);
+		await expect(
+			execute(sessionManager, { action: "replace", target: compactionId, content: "shorter summary" }),
+		).rejects.toThrow(/are not editable/);
+	});
+
+	it("searches a branch summary read-only", async () => {
+		const sessionManager = SessionManager.inMemory();
+		const userId = sessionManager.appendMessage(userMessage("run the tests"));
+		const summaryId = sessionManager.branchWithSummary(userId, "what this path covered");
+
+		const { text } = await execute(sessionManager, { action: "search", query: "this path" });
+
+		expect(text).toContain(`${summaryId} (1 occurrence) branch_summary [read-only] | `);
+		expect(text).toContain(">>this path<<");
+	});
+
 	it("requires a non-empty query", async () => {
 		const sessionManager = createSession();
 
 		await expect(execute(sessionManager, { action: "search" })).rejects.toThrow(/non-empty query/);
 		await expect(execute(sessionManager, { action: "search", query: "   " })).rejects.toThrow(/non-empty query/);
+		// Whitespace only collapses to nothing, so it is empty like the blank query above.
+		await expect(execute(sessionManager, { action: "search", query: "\n  " })).rejects.toThrow(/non-empty query/);
+	});
+
+	it("caps the length of one search query", async () => {
+		const sessionManager = createSession();
+
+		await expect(
+			execute(sessionManager, { action: "search", query: "x".repeat(MAX_QUERY_CHARS + 1) }),
+		).rejects.toThrow(new RegExp(`Query is ${MAX_QUERY_CHARS + 1} characters; the limit is ${MAX_QUERY_CHARS}`));
+		// A query at the cap is searched, so the bound bites only past it.
+		const exact = await execute(sessionManager, { action: "search", query: "x".repeat(MAX_QUERY_CHARS) });
+		expect(exact.text.startsWith("No matches")).toBe(true);
+		// Interior whitespace survives collapsing, so "needle " plus the run stays over the cap.
+		await expect(
+			execute(sessionManager, { action: "search", query: `needle ${"x".repeat(MAX_QUERY_CHARS)}` }),
+		).rejects.toThrow(new RegExp(`Query is ${MAX_QUERY_CHARS + 7} characters`));
+	});
+
+	it("measures the query after collapsing whitespace, so padding does not trip the cap", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("needle in one place"));
+
+		// Two runs of spaces wider than the whole cap collapse to nothing around the six characters that are searched.
+		const padded = await execute(sessionManager, {
+			action: "search",
+			query: `${" ".repeat(MAX_QUERY_CHARS)}needle${" ".repeat(MAX_QUERY_CHARS)}`,
+		});
+
+		expect(padded.text).toContain(">>needle<<");
+		expect(padded.text).not.toContain("No matches");
 	});
 
 	it("caps the matches and says how many were cut off", async () => {
@@ -596,8 +742,130 @@ describe("context tool edits", () => {
 
 		const { text } = await execute(sessionManager, { action: "search", query: "needle" });
 
-		expect(text).toContain(`Showing the first ${MAX_SEARCH_MATCHES} of ${MAX_SEARCH_MATCHES + 1} matches.`);
+		expect(text).toContain(`Showing the first ${MAX_SEARCH_MATCHES} of ${MAX_SEARCH_MATCHES + 1} matching items.`);
 		expect(text.split("\n").length).toBe(MAX_SEARCH_MATCHES + 1);
+	});
+
+	it("counts matching items, not their occurrences, in the cap line", async () => {
+		const sessionManager = SessionManager.inMemory();
+		const items = MAX_SEARCH_MATCHES + 2;
+		for (let index = 0; index < items; index++) sessionManager.appendMessage(userMessage(`needle needle ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "needle" });
+
+		// Every item carries the query twice, but the number reported is items, not occurrences.
+		expect(text).toContain("(2 occurrences)");
+		expect(text).toContain(`Showing the first ${MAX_SEARCH_MATCHES} of ${items} matching items.`);
+		expect(text.split("\n").length).toBe(MAX_SEARCH_MATCHES + 1);
+	});
+
+	it("searches tool-call arguments and thinking, while previews stay unchanged", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("open the config"));
+		sessionManager.appendMessage(
+			assistantMessage(
+				"reading it",
+				[toolCall("call_1", "read", { path: "config/settings.json" })],
+				"the file holds the api keys",
+			),
+		);
+
+		// A path only the model itself passed to read is findable, because the call's arguments are searched.
+		const path = await execute(sessionManager, { action: "search", query: "config/settings.json" });
+		expect(path.text).toContain("assistant [projected] | ");
+		expect(path.text).toContain(">>config/settings.json<<");
+
+		// So is what the model thought before it acted.
+		const thinking = await execute(sessionManager, { action: "search", query: "api keys" });
+		expect(thinking.text).toContain(">>api keys<<");
+
+		// The list preview keeps only content text plus the tool names, so neither reaches it.
+		const listed = await execute(sessionManager, { action: "list", size: 10 });
+		expect(listed.text).toContain("[calls: read]");
+		expect(listed.text).not.toContain("config/settings.json");
+		expect(listed.text).not.toContain("api keys");
+	});
+
+	it("pages past the hits already shown with offset", async () => {
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < 20; index++)
+			sessionManager.appendMessage(userMessage(`question with needle ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "needle", size: 5, offset: 10 });
+
+		expect(text).toContain("Showing hits 11-15 of 20 matching items.");
+		expect(text).toContain("5 more matching items remain; pass offset to page past them.");
+		// Hit snippets mark the match, so a line names the item's own query text around it.
+		expect(text).toContain(">>needle<< 14");
+		expect(text).not.toContain(">>needle<< 9");
+		// The window is five hit lines plus the tail lines, so nothing beyond it enters the context.
+		expect(text.split("\n").length).toBe(7);
+	});
+
+	it("keeps the cap when size asks for more hits", async () => {
+		const items = MAX_SEARCH_MATCHES + 5;
+		const sessionManager = SessionManager.inMemory();
+		for (let index = 0; index < items; index++)
+			sessionManager.appendMessage(userMessage(`question with needle ${index}`));
+
+		const { text } = await execute(sessionManager, { action: "search", query: "needle", size: items });
+
+		expect(text).toContain(`A search prints at most ${MAX_SEARCH_MATCHES} hits.`);
+		expect(text).toContain(`Showing the first ${MAX_SEARCH_MATCHES} of ${items} matching items.`);
+		// Capped hit lines plus the two tail lines.
+		expect(text.split("\n").length).toBe(MAX_SEARCH_MATCHES + 2);
+	});
+
+	it("narrows a search to one kind", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("needle 1"));
+		sessionManager.appendMessage(userMessage("needle 2"));
+		sessionManager.appendMessage(userMessage("needle 3"));
+		sessionManager.appendMessage(bashExecutionMessage("ls", "needle in the output"));
+
+		// Filters decide before matching, so the count names the filtered set: three user items match here, four without the filter.
+		const { text } = await execute(sessionManager, { action: "search", query: "needle", kind: "user", size: 2 });
+
+		expect(text).toContain("Showing the first 2 of 3 matching items.");
+		expect(text).toContain(">>needle<< 2");
+		expect(text.split("\n").length).toBe(3);
+
+		const unfiltered = await execute(sessionManager, { action: "search", query: "needle", size: 2 });
+		expect(unfiltered.text).toContain("Showing the first 2 of 4 matching items.");
+	});
+
+	it("narrows a search to one edit state, keeping omitted items findable", async () => {
+		const sessionManager = SessionManager.inMemory();
+		sessionManager.appendMessage(userMessage("needle in the dropped request"));
+		sessionManager.appendMessage(userMessage("needle in the request still shown"));
+		await execute(sessionManager, { action: "omit", targets: [buildContextBranchView(sessionManager).items[0].id] });
+
+		// Omitted material stays in by default: recovering what was dropped is what search is for.
+		const all = await execute(sessionManager, { action: "search", query: "needle" });
+		expect(all.text).toContain("[omitted]");
+		expect(all.text).toContain("[projected]");
+
+		const dropped = await execute(sessionManager, { action: "search", query: "needle", state: "omitted" });
+		expect(dropped.text).toContain("[omitted]");
+		expect(dropped.text).not.toContain("still shown");
+
+		const kept = await execute(sessionManager, { action: "search", query: "needle", state: "projected" });
+		expect(kept.text).toContain("still shown");
+		expect(kept.text).not.toContain("dropped request");
+	});
+
+	it("names the filter when a filtered search matches nothing", async () => {
+		const sessionManager = createSession();
+
+		const byKind = await execute(sessionManager, { action: "search", query: "command", kind: "user" });
+		expect(byKind.text).toBe('No matches for "command" among items of kind user.');
+
+		const byState = await execute(sessionManager, { action: "search", query: "command", state: "omitted" });
+		expect(byState.text).toBe('No matches for "command" among items in state omitted.');
+
+		// Without a filter the line stays as it was: the text is nowhere on the branch.
+		const plain = await execute(sessionManager, { action: "search", query: "command zzz" });
+		expect(plain.text).toBe('No matches for "command zzz".');
 	});
 
 	it("caps the replacement size", async () => {

@@ -33,8 +33,11 @@ export const CONTEXT_ITEM_KINDS = [
 
 export type ContextItemKind = (typeof CONTEXT_ITEM_KINDS)[number];
 
+/** The edit states an item carries, and the values the `state` filter accepts. */
+export const CONTEXT_ITEM_STATES = ["projected", "omitted", "replaced"] as const;
+
 /** Whether an item reaches the model as it is, or an edit already changed it. */
-export type ContextItemState = "projected" | "omitted" | "replaced";
+export type ContextItemState = (typeof CONTEXT_ITEM_STATES)[number];
 
 /** One entry of the active branch as the model sees it. */
 export interface ContextItem {
@@ -69,11 +72,13 @@ export function isListEntry(entry: SessionEntry): entry is ContextListEntry {
 	);
 }
 
-/** The branch as the `context` tool sees it: items, the editable entries behind them, and the attempt groups. */
+/** The branch as the `context` tool sees it: items, the entries behind them, and the attempt groups. */
 export interface ContextBranchView {
 	items: readonly ContextItem[];
 	/** Only the entries an edit may target; the rest are listed read-only. */
 	entryById: Map<string, ContextEditableEntry>;
+	/** Every entry the items carry, editable ones included: what `search` matches over, so no listed item is unreachable. */
+	listEntryById: Map<string, ContextListEntry>;
 	assistantIdByToolCallId: Map<string, string>;
 	resultIdsByAssistantId: Map<string, readonly string[]>;
 }
@@ -90,12 +95,14 @@ export function buildContextBranchView(sessionManager: ReadonlySessionManager): 
 	const view: ContextBranchView = {
 		items,
 		entryById: new Map(),
+		listEntryById: new Map(),
 		assistantIdByToolCallId: new Map(),
 		resultIdsByAssistantId: new Map(),
 	};
 	for (const projected of projection.entries) {
 		const source = projected.sourceEntry;
 		if (!isListEntry(source)) continue;
+		view.listEntryById.set(source.id, source);
 		if (isContextEditableEntry(source)) view.entryById.set(source.id, source);
 		const tokens = projected.messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 		items.push(contextItem(source, edits.get(source.id), tokens));
@@ -206,44 +213,77 @@ function messageKindOf(message: AgentMessage): ContextItemKind {
 	}
 }
 
-/** The entry's own content text: what the list preview shows and what search matches over. Tool-call arguments are not part of it. */
-export function entryText(entry: ContextEditableEntry): string {
-	if (entry.type === "custom_message") return contentText(entry.content);
-	return contentText(entry.message.content);
-}
-
-/** Preview from the entry's own content, so it stays readable after an edit replaced what the model sees. */
-function previewOf(entry: ContextListEntry): string {
+/**
+ * The entry's own text, editable or read-only: what the list previews. Tool-call arguments and thinking are
+ * not part of it — a preview must stay readable — so search matches over `searchText()` instead.
+ */
+export function entryText(entry: ContextListEntry): string {
 	switch (entry.type) {
 		case "custom_message":
-			return preview(contentText(entry.content));
+			return contentText(entry.content);
 		case "compaction":
-			return preview(entry.summary);
+			return entry.summary;
 		case "branch_summary":
-			return preview(entry.summary);
+			return entry.summary;
 		case "message":
-			return previewOfMessage(entry.message);
+			return messageText(entry.message);
 	}
 }
 
-function previewOfMessage(message: AgentMessage): string {
+function messageText(message: AgentMessage): string {
 	switch (message.role) {
-		case "assistant": {
-			const calls = toolCallsOf(message).map((call) => call.name);
-			const text = preview(contentText(message.content));
-			return calls.length === 0 ? text : `${text} [calls: ${calls.join(", ")}]`.trim();
-		}
 		case "bashExecution":
-			return preview(bashExecutionToText(message));
+			return bashExecutionToText(message);
 		case "branchSummary":
 		case "compactionSummary":
-			return preview(message.summary);
+			return message.summary;
+		case "assistant":
 		case "custom":
 		case "system":
 		case "toolResult":
 		case "user":
-			return preview(contentText(message.content));
+			return contentText(message.content);
 	}
+}
+
+/**
+ * What search matches over: the entry's own text plus, for an assistant entry, its thinking blocks and the
+ * arguments of every tool call it made — so a path or command the model passed to a tool is findable. Bash is
+ * covered by `entryText()`, which renders an execution as ``Ran `<command>` `` with its output.
+ */
+export function searchText(entry: ContextListEntry): string {
+	if (entry.type === "message" && entry.message.role === "assistant") return assistantSearchText(entry.message);
+	return entryText(entry);
+}
+
+function assistantSearchText(message: AssistantMessage): string {
+	const parts: string[] = [];
+	for (const block of message.content) {
+		switch (block.type) {
+			case "text":
+				parts.push(block.text);
+				break;
+			case "thinking":
+				parts.push(block.thinking);
+				break;
+			// The arguments are the JSON the model itself wrote, so naming a tool plus its arguments makes what it asked for findable.
+			case "toolCall":
+				parts.push(
+					Object.keys(block.arguments).length === 0
+						? block.name
+						: `${block.name} ${JSON.stringify(block.arguments)}`,
+				);
+		}
+	}
+	return parts.join("\n");
+}
+
+/** Preview from the entry's own text, so it stays readable after an edit replaced what the model sees. An assistant entry names the tools its calls make. */
+function previewOf(entry: ContextListEntry): string {
+	const text = preview(entryText(entry));
+	if (entry.type !== "message" || entry.message.role !== "assistant") return text;
+	const calls = toolCallsOf(entry.message).map((call) => call.name);
+	return calls.length === 0 ? text : `${text} [calls: ${calls.join(", ")}]`.trim();
 }
 
 function preview(text: string): string {

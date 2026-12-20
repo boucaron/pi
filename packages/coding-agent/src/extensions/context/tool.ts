@@ -1,8 +1,9 @@
 /**
- * The `context` tool: lets the model omit items from its own context, replace their content, restore
- * what it omitted, or search their text. Listing pages through every item of the branch with `offset`,
- * narrows them with `kind`, and marks the items no edit may change read-only. Edits are append-only, so
- * the session keeps everything and the next request sees the result of the edits.
+ * The `context` tool: lets the model omit items from its own context, replace their content, restore what it
+ * omitted, or search the text of any item, read-only ones included. Listing pages through every item of the
+ * branch with `offset`, narrows them with `kind`, and marks the items no edit may change read-only; search
+ * pages its hits the same way and narrows them with `kind` and `state`. Edits are append-only, so the session
+ * keeps everything and the next request sees the result of the edits.
  */
 
 import type { TextContent } from "@earendil-works/pi-ai";
@@ -13,12 +14,14 @@ import type { ContextEditInput, ReadonlySessionManager } from "../../core/sessio
 import {
 	buildContextBranchView,
 	CONTEXT_ITEM_KINDS,
+	CONTEXT_ITEM_STATES,
 	type ContextItem,
 	type ContextItemKind,
+	type ContextItemState,
 	currentAttemptIds,
 	targetGroupIds,
 } from "./items.ts";
-import { MAX_SEARCH_MATCHES, type SearchHit, searchItems } from "./search.ts";
+import { MAX_SEARCH_MATCHES, normalizeQuery, type SearchHit, type SearchRequest, searchItems } from "./search.ts";
 
 export const CONTEXT_TOOL_NAME = "context";
 
@@ -34,6 +37,12 @@ export const MAX_LIST_ITEMS = 32;
 /** Longest replacement text one edit may carry. */
 export const MAX_REPLACEMENT_CHARS = 10_000;
 
+/**
+ * Longest search query one call may carry, counted after whitespace collapse: a query is a phrase, not a
+ * payload, so it stays far below the replacement cap.
+ */
+export const MAX_QUERY_CHARS = 2_000;
+
 // One flat object, not a union of per-action objects: some providers build tool grammars from the
 // schema (llama.cpp does not support anyOf), and a top-level anyOf made them send empty arguments.
 // The cross-field rules (omit and restore need targets, replace needs target and content) are wire input
@@ -43,7 +52,7 @@ export const contextSchema = Type.Object({
 		type: "string",
 		enum: ["size", "list", "omit", "replace", "restore", "search"],
 		description:
-			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text in editable items",
+			"size: print only the context size, without items; list: print at most size items with their entry ids; omit: drop targets; replace: swap one item's content; restore: bring omitted targets back; search: find text in any listed item, read-only ones included",
 	}),
 	targets: Type.Optional(
 		Type.Array(
@@ -57,24 +66,42 @@ export const contextSchema = Type.Object({
 	),
 	target: Type.Optional(Type.String({ description: "Entry id from context list, for action replace" })),
 	content: Type.Optional(Type.String({ description: "Content the model should see instead, for action replace" })),
-	query: Type.Optional(Type.String({ description: "Text to look for, for action search" })),
+	// Bounded in execute() on the collapsed query, not here: the schema sees the raw string, so a `maxLength`
+	// would count padding whitespace the search never looks at.
+	query: Type.Optional(
+		Type.String({
+			description: `Text to look for, for action search; at most ${MAX_QUERY_CHARS} characters once whitespace is collapsed`,
+		}),
+	),
 	// Required for list (checked in execute, the schema cannot say "required per action"), so the list
-	// output is bounded by the count the model itself names, and by MAX_LIST_ITEMS above that.
+	// output is bounded by the count the model itself names, and by MAX_LIST_ITEMS above that. Search takes it
+	// as optional: omitted, it shows the most hits the cap allows.
 	size: Type.Optional(
 		Type.Integer({
 			minimum: 1,
-			description: `Most items a list prints, at most ${MAX_LIST_ITEMS}; required for list`,
+			description: `Most items a list prints (at most ${MAX_LIST_ITEMS}) or most hits a search prints (at most ${MAX_SEARCH_MATCHES}); required for list, and omitted on search it defaults to the cap`,
 		}),
 	),
 	// The schema's minimum is enforced at runtime by validateToolArguments, so execute() need not check it.
 	offset: Type.Optional(
-		Type.Integer({ minimum: 0, description: "Items to skip before listing, oldest first; default 0" }),
+		Type.Integer({
+			minimum: 0,
+			description: "Items to skip before listing, or hits to skip before a search window, oldest first; default 0",
+		}),
 	),
 	kind: Type.Optional(
 		Type.Unsafe<ContextItemKind>({
 			type: "string",
 			enum: CONTEXT_ITEM_KINDS,
-			description: "Only list items of this kind",
+			description: "Only list items of this kind, or only search hits in items of this kind",
+		}),
+	),
+	// Only search reads it: an omitted item costs no context, so nothing hides it by default — recovering what was dropped is what search is for.
+	state: Type.Optional(
+		Type.Unsafe<ContextItemState>({
+			type: "string",
+			enum: CONTEXT_ITEM_STATES,
+			description: `Only search hits in items of this edit state: projected (the model sees them), omitted, or replaced`,
 		}),
 	),
 	includeOmitted: Type.Optional(Type.Boolean({ description: "Also print omitted items; default false" })),
@@ -123,7 +150,7 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search editable items' text to recover dropped material. Nothing leaves the session; the next request only sees the result of your edits.",
+			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search the text of any item — omitted and read-only ones included — to recover dropped material: commands, tool arguments and thinking are searched too, size and offset page the hits, and kind and state narrow which items may match. Nothing leaves the session; the next request only sees the result of your edits.",
 		promptSnippet: "Report or edit the size and items of the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
@@ -137,7 +164,10 @@ export function createContextToolDefinition(
 			`Use action "list" with offset to page past the items already listed, and kind to list only one kind of item.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`omit and restore act on whole attempts: naming one entry of an attempt drops (or restores) the assistant entry and all its tool results, not just that entry`,
-			`Use action "search" with a query to find text in editable items, including ones you omitted earlier.`,
+			`Use action "search" with a query to find text in any listed item, including ones you omitted earlier and ones no edit may change; a read-only hit cannot be omitted or replaced.`,
+			`Search looks at more than the printed content: bash commands, the arguments of every tool call, and thinking are searchable too.`,
+			`Use action "search" with size and offset to page past the hits already shown, and kind or state to narrow which items may match (state omitted finds only what you dropped).`,
+			`Each search line gives the item's id, how many times its text carries the query counted without overlap, its state, and a window around the first match; the counts name the filtered set.`,
 			`Use action "restore" on ids you omitted when you need their content again; it adds tokens back, and cannot bring back anything a compaction summarized away.`,
 			`Never edit the items of the request that is running now.`,
 		],
@@ -152,7 +182,7 @@ export function createContextToolDefinition(
 					offset: params.offset ?? 0,
 					kind: params.kind,
 				});
-			if (params.action === "search") return searchResult(view, params.query);
+			if (params.action === "search") return searchResult(view, params);
 
 			const { api } = options;
 			if (!api) throw new Error("the context tool was registered without an extension API");
@@ -368,21 +398,75 @@ function sizeLines(
 	].filter((line) => line !== undefined);
 }
 
-/** One line of matches: the item's id, label, edit state, and a window of its text around the match. */
-function searchResult(view: ReturnType<typeof buildContextBranchView>, query: string | undefined): ContextToolResult {
-	const trimmed = query?.trim() ?? "";
-	if (trimmed === "") throw new Error('action "search" requires a non-empty query');
-	const { hits, matches } = searchItems(view, trimmed);
-	const capped = matches > hits.length ? [`Showing the first ${MAX_SEARCH_MATCHES} of ${matches} matches.`] : [];
-	const lines = hits.length === 0 ? [`No matches for "${trimmed}".`] : [...hits.map(hitLine), ...capped];
+/**
+ * At most `size` matching items of the branch, oldest first: the oldest items are the usual dead ends, so
+ * they are the ones kept. `offset` pages past the window already seen, and `kind` and `state` narrow the items
+ * before any matching, so every count names the filtered set. Omitted items stay in by default — recovering
+ * what was dropped is what search is for.
+ */
+function searchResult(view: ReturnType<typeof buildContextBranchView>, params: ContextToolParams): ContextToolResult {
+	// Collapsed like item text before matching, so a newline or a double space in the query still matches, and the reported query stays one line.
+	const normalized = normalizeQuery(params.query ?? "");
+	if (normalized === "") throw new Error('action "search" requires a non-empty query');
+	// Measured after collapsing, so padding neither trips nor dodges the cap. Tool arguments are wire input, and the
+	// schema cannot express this bound: it sees the raw string, before its whitespace is collapsed away.
+	if (normalized.length > MAX_QUERY_CHARS) {
+		throw new Error(`Query is ${normalized.length} characters; the limit is ${MAX_QUERY_CHARS}`);
+	}
+	const request: SearchRequest = {
+		size: params.size ?? MAX_SEARCH_MATCHES,
+		offset: params.offset ?? 0,
+		kind: params.kind,
+		state: params.state,
+	};
+	// Nothing matching at all is reported against the query and its filters; matches the offset walked past are reported as a position in them.
+	const { hits, matchedItems } = searchItems(view, normalized, request);
+	const lines =
+		matchedItems === 0
+			? [noMatchLine(normalized, request)]
+			: [...hits.map(hitLine), ...searchNotes(request, matchedItems, hits.length)];
 	return {
 		content: [{ type: "text", text: lines.join("\n") }],
 		details: { omitted: [], replaced: [], restored: [], tokensFreed: 0 },
 	};
 }
 
+/**
+ * What a search left out and how to reach it: the cap, and where the window sits among the matches. A result
+ * that shows every match says nothing extra, so one hit stays one line.
+ */
+function searchNotes(request: SearchRequest, total: number, shown: number): string[] {
+	const notes: string[] = [];
+	if (request.size > MAX_SEARCH_MATCHES) notes.push(`A search prints at most ${MAX_SEARCH_MATCHES} hits.`);
+	if (request.offset >= total)
+		return [...notes, `Offset ${request.offset} is past the end; there are ${total} matching items.`];
+	const last = request.offset + shown;
+	if (request.offset === 0) {
+		// Counting from the start already says how many matches exist, so a window that stops short reports them.
+		if (total > shown) notes.push(`Showing the first ${shown} of ${total} matching items.`);
+		return notes;
+	}
+	notes.push(`Showing hits ${request.offset + 1}-${last} of ${total} matching items.`);
+	if (last < total) {
+		notes.push(`${total - last} more matching items remain; pass offset to page past them.`);
+	}
+	return notes;
+}
+
+/** Why nothing matched, naming the filter when one was set: the text may well be there, only outside what the call kept. */
+function noMatchLine(query: string, request: SearchRequest): string {
+	const narrowed = [
+		request.kind === undefined ? undefined : `of kind ${request.kind}`,
+		request.state === undefined ? undefined : `in state ${request.state}`,
+	].filter((part) => part !== undefined);
+	const among = narrowed.length === 0 ? "" : ` among items ${narrowed.join(" ")}`;
+	return `No matches for "${query}"${among}.`;
+}
+
+/** One line of matches: the item's id, how many times its text carries the query, its label, its edit state or read-only, and a window around the first match. */
 function hitLine(hit: SearchHit): string {
-	return `${hit.item.id} ${itemLabel(hit.item)} [${hit.item.state}] | ${hit.snippet}`;
+	const occurrences = `${hit.occurrences} occurrence${hit.occurrences === 1 ? "" : "s"}`;
+	return `${hit.item.id} (${occurrences}) ${itemLabel(hit.item)} [${hit.item.editable ? hit.item.state : "read-only"}] | ${hit.snippet}`;
 }
 
 function itemLabel(item: ContextItem): string {
