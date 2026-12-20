@@ -151,7 +151,7 @@ export function createContextToolDefinition(
 		name: CONTEXT_TOOL_NAME,
 		label: CONTEXT_TOOL_NAME,
 		description:
-			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search the text of any item — omitted and read-only ones included — to recover dropped material: commands, tool arguments and thinking are searched too, size and offset page the hits, and kind and state narrow which items may match. Nothing leaves the session; the next request only sees the result of your edits.",
+			"Edit what you see of this conversation: report the context size, list items with their entry ids (offset pages past the items already listed, kind lists only one kind, and items no edit may change are marked read-only), omit items you no longer need, replace the content of one item with a shorter version, restore omitted items you need again, or search the text of items — omitted and read-only ones included, other than the request you are answering — to recover dropped material: commands, tool arguments and thinking are searched too, size and offset page the hits, and kind and state narrow which items may match. Nothing leaves the session; the next request only sees the result of your edits.",
 		promptSnippet: "Report or edit the size and items of the context you see",
 		parameters: contextSchema,
 		// Editing context is not something scripts need; it changes what the model sees.
@@ -165,7 +165,7 @@ export function createContextToolDefinition(
 			`Use action "list" with offset to page past the items already listed, and kind to list only one kind of item.`,
 			`Use action "replace" on one item when its output is large but still useful, and action "omit" when the whole attempt is finished.`,
 			`omit and restore act on whole attempts: naming one entry of an attempt drops (or restores) the assistant entry and all its tool results, not just that entry`,
-			`Use action "search" with a query to find text in any listed item, including ones you omitted earlier and ones no edit may change; a read-only hit cannot be omitted or replaced.`,
+			`Use action "search" with a query to find text in any listed item, including ones you omitted earlier and ones no edit may change; the request that is running now is not searched, and a read-only hit cannot be omitted or replaced.`,
 			`Search looks at more than the printed content: bash commands, the arguments of every tool call, and thinking are searchable too.`,
 			`Use action "search" with size and offset to page past the hits already shown, and kind or state to narrow which items may match (state omitted finds only what you dropped).`,
 			`Each search line gives the item's id, how many times its text carries the query counted without overlap, its state, and a window around the first match; the counts name the filtered set.`,
