@@ -1,7 +1,0 @@
-{
-	"$schema": "https://pi.dev/schemas/p4-plugin.schema.json",
-	"name": "pi.search",
-	"title": "Session search",
-	"description": "Search over the sessions' transcripts, from an index kept beside the Pi's data.",
-	"icon": "search"
-}
