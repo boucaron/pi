@@ -5,13 +5,30 @@ process — and return the child's final text to the parent transcript.
 
 Work done in the parent stays in the parent's window and is re-sent on every following turn, so a long
 task inflates the window and the original goal loses its share of it. Delegating moves that work into a
-child whose transcript is thrown away: the answer comes back to the parent, the tool calls and intermediate
-steps do not, and the child gets one focused instruction instead of the parent's unfinished business.
+child whose transcript stays out of the parent's window: the answer comes back to the parent, the tool calls
+and intermediate steps do not, and the child gets one focused instruction instead of the parent's
+unfinished business.
 
 ## What it shows
 
-- **In-process child session**: `SessionManager.inMemory(cwd)` + `createAgentSession()` builds a
-  headless session with a fresh message history, in the same Node process as the parent.
+- **In-process child session**: `SessionManager.create()` + `createAgentSession()` builds a headless
+  session with a fresh message history, in the same Node process as the parent. The child's session is a
+  file of its own beside the parent's file — its directory is `dirname` of the parent's path, which is
+  where a `--session-dir` or default-directory parent keeps sessions and stays correct even when the
+  parent was opened from an arbitrary path with `--session` — and its header points back at the parent's
+  file, so either side leads to the other. A parent started with `--no-session` keeps no file, so its
+  children stay in memory.
+- **The delegation is recorded in the parent's transcript**: one custom entry per call names the child —
+  its session id, the depth it ran at, whether the run was aborted, and the child's stop reason (`stop`/
+  `toolUse` completed, `aborted` cancelled, `error` failed); a refusal names no child because none was
+  created. The session file is named whenever the child has one: pi writes a session file only once the
+  child has a conversation message, so a run aborted or failed before its first message leaves no file
+  behind and the entry omits that field instead of naming a path that does not exist. The child's tokens
+  also go into the parent's session as a `subagent` usage record (`pi.appendUsage()`), so pi's own totals
+  count them; the record carries only what that one run spent — including any nested delegation below it,
+  which arrives as the child's own `subagent` record — tokens only, because the example has no prices, and
+  it is skipped entirely when the tool context names no model: there would be nothing to name the spend
+  with.
 - **Engineered context per child**: the child starts from its system prompt plus the pushed
   instruction, so it does not inherit the parent's accumulated transcript. Only its final answer comes
   back.
@@ -65,7 +82,8 @@ steps do not, and the child gets one focused instruction instead of the parent's
   tally is display state for one session, never written to the transcript, and it is lost on restart.
   It counts what pi's own footer counts: streamed assistant messages, tool-result messages that carry usage,
   compactions and branch summaries inside the child, and usage an extension in the child recorded with
-  `appendUsage()`. What it does not count is the parent's own tokens. A child kept alive after its run is
+  `appendUsage()` — except a delegation's own `subagent` record, which repeats spend the child's messages
+  already counted. What it does not count is the parent's own tokens. A child kept alive after its run is
   still counted: the subscription outlives the delegation, so a child continued with `/child` adds only what
   that turn spends, and the subscription ends when the parent session ends or a later delegation replaces it.
   A level is only counted if
@@ -129,7 +147,11 @@ Without that install the guard is never reached by prompting — it is covered o
   extension-registered provider (a custom provider, or `llama.cpp`) would fail with "No API key found".
   The tool copies the parent's registered providers into the child's runtime; credentials still come from
   the agent dir's `auth.json`, so the same keys apply.
-- **One child at a time.** The tool blocks until the child finishes; there is no parallel mode.
+- **Two delegations can share a turn.** The agent loop runs the tool calls of one assistant message
+  concurrently, so two `delegate` calls overlap. Each keeps its own session and its own usage record.
+  The child registry holds one handle per parent session and each delegation replaces it, so `/child`,
+  `/child-cancel`, `/child-detail` and `/child-log` reach whichever child registered last; the other
+  keeps running but is no longer reachable.
 - **Same cwd as the parent.** A child in another project would load that project's context files and
   extensions with the parent's privileges, which is why the PoC keeps one directory.
 - **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
@@ -137,8 +159,9 @@ Without that install the guard is never reached by prompting — it is covered o
   steers what comes back, not how much of it: a child asked for two sentences can write ten.
 - **Parent token totals are not affected.** What the child spends reaches the parent's own session usage
   and the footer tally, but not the parent's transcript, so the parent's context window is untouched.
-- **The child session stays alive.** The manager is in-memory, so nothing is written to disk, but the
-  run can still be inspected or stopped afterwards.
+- **The child session stays alive.** Its transcript is a file of its own whenever the parent's is, so the
+  run can still be inspected or stopped afterwards, and the child can be opened later with
+  `pi --session <child file>`.
 
 ## Comparison with the `subagent` example
 

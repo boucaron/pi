@@ -4,7 +4,8 @@
  * The child is a headless session created with `createAgentSession()` inside the parent's own
  * Node process: no fork, no child OS process. It gets a fresh message history, so its context is
  * engineered (system prompt + task) instead of inherited, and only its final text returns to the
- * parent transcript.
+ * parent transcript. Its session is a file of its own whose header points back at the parent's file,
+ * and the parent records which child ran and what it cost.
  *
  * Recursion is bounded by the depth passed at each call: a session at MAX_DEPTH refuses instead of
  * spawning, so a chain stops after four generations.
@@ -14,7 +15,8 @@
 
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import type { StopReason } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
 	createAgentSession,
@@ -26,6 +28,7 @@ import {
 	type SessionEntry,
 	SessionManager,
 	type Theme,
+	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -81,11 +84,15 @@ function tokensOfMessage(message: { role: string; usage?: Tokens }): Tokens | un
 
 /**
  * Tokens a session entry attributes to a model, or undefined when it names none: a streamed message, usage
- * recorded with `pi.appendUsage()`, or a compaction or branch summary. These are the shapes the footer
- * counts, so a delegation and the footer read spend the same way.
+ * recorded with `pi.appendUsage()` from elsewhere, or a compaction or branch summary. These are the shapes
+ * the footer counts, so a delegation and the footer read spend the same way. A `subagent` record is skipped
+ * here because the shared total already carries what that run's own subscription counted; adding it again
+ * would inflate the total of a session with a delegation below it. The run's per-token accumulator takes
+ * those records instead (in `execute`), so nested spend still reaches the ancestor's record once.
  */
 function tokensOfEntry(entry: SessionEntry): Tokens | undefined {
 	if (entry.type === "message") return tokensOfMessage(entry.message);
+	if (entry.type === "usage" && entry.kind === "subagent") return undefined;
 	if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") return entry.usage;
 	return undefined;
 }
@@ -97,6 +104,56 @@ function addTokens(totals: Tokens, tokens: Tokens | undefined): void {
 	totals.output += tokens.output;
 	totals.cacheRead += tokens.cacheRead;
 	totals.cacheWrite += tokens.cacheWrite;
+}
+
+/** The custom entry type a delegation leaves in the transcript of the session that called it. */
+const DELEGATION_ENTRY = "delegate";
+
+/**
+ * What a delegation recorded about the session below it: which child ran, where its file is when it got
+ * one, how deep it ran, and how the run ended. `stopReason` is the stop reason of the child's last
+ * assistant message — `stop`/`toolUse` completed, `aborted` was cancelled, `error` failed — and is absent
+ * when the child produced no assistant message at all. A refusal names no child, because none was created.
+ */
+type DelegationRecord =
+	| {
+			kind: "delegated";
+			sessionId: string;
+			sessionFile?: string;
+			depth: number;
+			aborted: boolean;
+			stopReason?: StopReason;
+	  }
+	| { kind: "refused"; depth: number };
+
+/** The stop reason of a child's last assistant message, or undefined when it produced none. */
+function lastStopReason(child: AgentSession): StopReason | undefined {
+	const messages = child.state.messages;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (message.role !== "assistant") continue;
+		return message.stopReason;
+	}
+	return undefined;
+}
+
+/**
+ * The usage record one delegation leaves in its parent's session, so pi's own totals count what the child
+ * spent. The cost block stays zero: the tally counts tokens and carries no prices, and a figure the
+ * extension cannot know would be worse than leaving it out. `totalTokens` follows how pi reads a total when
+ * a provider reports none (`calculateContextTokens()` in pi-ai).
+ */
+function subagentUsage(spent: Tokens, model: { provider: string; id: string }): UsageRecord {
+	return {
+		kind: "subagent",
+		provider: model.provider,
+		model: model.id,
+		usage: {
+			...spent,
+			totalTokens: spent.input + spent.output + spent.cacheRead + spent.cacheWrite,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+	};
 }
 
 /** Token count for the footer: exact under a thousand, then one decimal with a k, then whole k and M. */
@@ -540,6 +597,9 @@ export default function (pi: ExtensionAPI) {
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const myDepth = sessionDepth.get(ctx.sessionManager) ?? 0;
 			if (myDepth >= MAX_DEPTH) {
+				// Recorded like every other delegation, so the transcript shows the guard fired and at what
+				// depth. No child was created, so none is named.
+				pi.appendEntry<DelegationRecord>(DELEGATION_ENTRY, { kind: "refused", depth: myDepth });
 				return {
 					content: [
 						{ type: "text", text: `Depth limit reached (${MAX_DEPTH}); this session cannot delegate further.` },
@@ -551,7 +611,19 @@ export default function (pi: ExtensionAPI) {
 
 			const tally = tallyFor(ctx.sessionManager);
 			const childDepth = myDepth + 1;
-			const childManager = SessionManager.inMemory(ctx.cwd);
+			// The child gets a session file of its own when the parent has one, and its header points back at
+			// the parent's file, so either side can lead to the other. A parent that keeps no file
+			// (--no-session) leaves nowhere to point, and its children stay in memory as before. The child lands
+			// beside the parent's file — `dirname` of the parent's path: the parent's session directory for a
+			// --session-dir or default-directory parent, and still correct for a parent opened from an arbitrary
+			// path with --session, whose own session directory is the cwd default rather than its file's.
+			const parentSessionFile = ctx.sessionManager.getSessionFile();
+			const childManager =
+				parentSessionFile === undefined
+					? SessionManager.inMemory(ctx.cwd)
+					: SessionManager.create(ctx.cwd, dirname(parentSessionFile), {
+							parentSession: parentSessionFile,
+						});
 			sessionDepth.set(childManager, childDepth);
 			// The same object travels down, so a grandchild's tokens land in the parent's total. Recorded
 			// before the session exists, like the depth: the child's own extension instance would otherwise
@@ -633,6 +705,11 @@ export default function (pi: ExtensionAPI) {
 			// Counted once the child exists, so a refused call delegated nothing, and before the subscription,
 			// so the first event cannot draw a tally with no delegation counted.
 			tally.delegations += 1;
+			// What this run spent, counted from its own subscription events: two delegations in one assistant
+			// message run concurrently and share the tree's total, but each records only its own run, which a
+			// snapshot of the shared total would mix up. Nested spend arrives below as the child's `subagent`
+			// record and joins this accumulator; the total takes it once through the child's subscription.
+			const spent: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 			const taskPreview = oneLine(params.task, 30);
 			showStatus(taskPreview, childDepth);
@@ -693,6 +770,7 @@ export default function (pi: ExtensionAPI) {
 						// a model itself, and pi's footer counts those too.
 						const tokens = tokensOfMessage(event.message);
 						if (tokens === undefined) return;
+						addTokens(spent, tokens);
 						addTokens(tally.totals, tokens);
 						// Redrawn per message rather than per token: the footer is only asked to render once
 						// per call, so a live figure costs one render per message, not per delta.
@@ -703,9 +781,18 @@ export default function (pi: ExtensionAPI) {
 						// Spend that is not a streamed message: a compaction or branch summary inside the child,
 						// or usage an extension in the child recorded with pi.appendUsage().
 						const tokens = tokensOfEntry(event.entry);
-						if (tokens === undefined) return;
-						addTokens(tally.totals, tokens);
-						showTally();
+						if (tokens !== undefined) {
+							addTokens(spent, tokens);
+							addTokens(tally.totals, tokens);
+							showTally();
+							return;
+						}
+						// A nested delegation's record: its tokens already entered the total through this child's
+						// subscription, so the total skips them, but this run's accumulator takes them so the spend
+						// below reaches the ancestor's usage record once.
+						if (event.entry.type === "usage" && event.entry.kind === "subagent") {
+							addTokens(spent, event.entry.usage);
+						}
 						return;
 					}
 				}
@@ -761,22 +848,34 @@ export default function (pi: ExtensionAPI) {
 					ctx.ui.setWidget(WIDGET_KEY, undefined);
 					ctx.ui.setStatus(STATUS_KEY, undefined);
 				}
+				// What the run cost and which session ran, recorded once it is over. A failed run is recorded
+				// too: it spent tokens, and its child's file is where the failure can be read. pi writes a
+				// session file only once the child has a conversation message, so a run that ended before its
+				// first message — aborted or failed — left no file behind; naming that path would dangle.
+				const stopReason = lastStopReason(child);
+				pi.appendEntry<DelegationRecord>(DELEGATION_ENTRY, {
+					kind: "delegated",
+					sessionId: childManager.getSessionId(),
+					sessionFile:
+						child.state.messages.length === 0 && (failed || signal?.aborted === true)
+							? undefined
+							: childManager.getSessionFile(),
+					depth: childDepth,
+					aborted: signal?.aborted === true,
+					stopReason,
+				});
+				// No model in the context means nothing to name the spend with; the child's own session file
+				// still carries the model its entries ran on.
+				if (ctx.model) pi.appendUsage(subagentUsage(spent, ctx.model));
 			}
 
-			// The child session is left alive on purpose: nothing is written to disk (in-memory
-			// manager), but the run can still be inspected or stopped afterwards.
+			// The child session is left alive on purpose, so the run can still be inspected or stopped
+			// afterwards; its transcript is on disk whenever the parent's is.
 			const text = child.getLastAssistantText();
 
 			// A failed run has no usable final text, and the reason matters: an aborted child is the
 			// user's doing, an errored one is the provider's.
-			let stopReason: string | undefined;
-			const messages = child.state.messages;
-			for (let i = messages.length - 1; i >= 0; i--) {
-				const message = messages[i];
-				if (message.role !== "assistant") continue;
-				stopReason = message.stopReason;
-				break;
-			}
+			const stopReason = lastStopReason(child);
 
 			if (stopReason === "error") {
 				return {

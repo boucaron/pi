@@ -2,11 +2,11 @@
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Usage } from "@earendil-works/pi-ai/compat";
-import { DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { DefaultResourceLoader, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import type { Mock } from "vitest";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
@@ -15,8 +15,9 @@ import type {
 	ExtensionCommandContext,
 	ExtensionToolContext,
 	ToolDefinition,
+	UsageRecord,
 } from "../src/core/extensions/index.ts";
-import { createHarness, type Harness } from "./suite/harness.ts";
+import { createHarness, getMessageText, type Harness } from "./suite/harness.ts";
 
 /**
  * The child session factory is stubbed: a real child session needs a provider and auth, which suite
@@ -86,14 +87,25 @@ interface FakeCommand {
 
 type EventHandler = (event: unknown, ctx: ExtensionCommandContext) => unknown;
 
+/** A custom entry the extension appended through the API, in the order it appended them. */
+interface FakeAppend {
+	customType: string;
+	data?: unknown;
+}
+
 function createExtension(): {
 	tool: ToolDefinition;
 	commands: Map<string, FakeCommand>;
 	events: Map<string, EventHandler>;
+	/** What the extension appended to the session through the API. */
+	appended: FakeAppend[];
+	usageRecords: UsageRecord[];
 } {
 	let registered: ToolDefinition | undefined;
 	const commands = new Map<string, FakeCommand>();
 	const events = new Map<string, EventHandler>();
+	const appended: FakeAppend[] = [];
+	const usageRecords: UsageRecord[] = [];
 	const api = {
 		on(event: string, handler: EventHandler) {
 			events.set(event, handler);
@@ -104,10 +116,16 @@ function createExtension(): {
 		registerCommand(name: string, command: FakeCommand) {
 			commands.set(name, command);
 		},
+		appendEntry<T>(customType: string, data?: T) {
+			appended.push({ customType, data });
+		},
+		appendUsage(record: UsageRecord) {
+			usageRecords.push(record);
+		},
 	} as unknown as ExtensionAPI;
 	delegateExtension(api);
 	if (!registered) throw new Error("delegate extension did not register its tool");
-	return { tool: registered, commands, events };
+	return { tool: registered, commands, events, appended, usageRecords };
 }
 
 /** A command context: enough of `ExtensionCommandContext` for the handlers, which read the session
@@ -137,6 +155,9 @@ type WidgetSetter = (
 /** Lines the developed view may take, mirroring DETAIL_LINES in the example. */
 const DETAIL_LINES = 14;
 
+/** The theme a UI context carries: colours are identity here, so tests read the text it wraps. */
+const FAKE_THEME = { fg: (_color: string, text: string) => text } as unknown as Theme;
+
 function createContext(
 	sessionManager: object,
 	ui: {
@@ -152,7 +173,7 @@ function createContext(
 	return {
 		cwd: "/tmp",
 		hasUI: ui.hasUI,
-		ui: { setStatus: () => {}, ...ui },
+		ui: { setStatus: () => {}, theme: FAKE_THEME, ...ui },
 		sessionManager,
 		model: { provider: "faux", id: "faux-model" },
 		thinkingLevel: "high",
@@ -171,11 +192,15 @@ describe("delegate example extension", () => {
 	let tool: ToolDefinition;
 	let commands: Map<string, FakeCommand>;
 	let events: Map<string, EventHandler>;
+	/** Custom entries the extension appended through the API during this test. */
+	let appended: FakeAppend[] = [];
+	/** Usage records the extension appended through the API during this test. */
+	let usageRecords: UsageRecord[] = [];
 	const harnesses: Harness[] = [];
 
 	function createFakeChild(options: {
 		text?: string;
-		stopReason?: "stop" | "error";
+		stopReason?: "stop" | "aborted" | "error";
 		deltas?: string[];
 		/** Agent events to emit after subscribing, for the activity view. */
 		events?: unknown[];
@@ -238,7 +263,7 @@ describe("delegate example extension", () => {
 	function stubChild(
 		options: {
 			text?: string;
-			stopReason?: "stop" | "error";
+			stopReason?: "stop" | "aborted" | "error";
 			deltas?: string[];
 			events?: unknown[];
 			messages?: FakeChild["state"]["messages"];
@@ -270,7 +295,7 @@ describe("delegate example extension", () => {
 			.map((call) => call[1])
 			.find((content): content is (tui: object, theme: object) => DetailComponent => typeof content === "function");
 		if (!factory) throw new Error("no developed view was drawn");
-		return factory({}, {}).render(width);
+		return factory({}, FAKE_THEME).render(width);
 	}
 
 	/** A registered command by name, so a test can drive it directly. */
@@ -293,6 +318,8 @@ describe("delegate example extension", () => {
 		tool = extension.tool;
 		commands = extension.commands;
 		events = extension.events;
+		appended = extension.appended;
+		usageRecords = extension.usageRecords;
 	});
 
 	afterEach(() => {
@@ -343,6 +370,20 @@ describe("delegate example extension", () => {
 			expect(options).toHaveLength(before);
 		});
 
+		it("records the refusal in the parent's transcript", async () => {
+			const { manager, options } = await descend(3);
+			const usageBefore = usageRecords.length;
+
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
+
+			// The guard fired at depth 3 and created no child, so the record names no session.
+			expect(appended.at(-1)).toEqual({ customType: "delegate", data: { kind: "refused", depth: 3 } });
+			// The refusal created no child session — the three children are descend()'s — and recorded no
+			// spend of its own.
+			expect(options).toHaveLength(3);
+			expect(usageRecords).toHaveLength(usageBefore);
+		});
+
 		it("records the child depth before the session is created", async () => {
 			const { manager } = await descend(1);
 
@@ -378,7 +419,13 @@ describe("delegate example extension", () => {
 
 		it("keeps the depth of a child continued with /child", async () => {
 			const stub = stubChild({ text: "answer" });
-			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 			const childManager = stub.options.at(-1)?.sessionManager;
 			if (!childManager) throw new Error("no child session was created");
 
@@ -391,10 +438,16 @@ describe("delegate example extension", () => {
 	});
 
 	describe("child session wiring", () => {
-		it("creates an in-memory child that inherits model and thinking level", async () => {
+		it("creates a child that inherits model and thinking level", async () => {
 			const stub = stubChild({ text: "answer" });
 
-			await tool.execute("test", { task: "do the thing" }, undefined, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "do the thing" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			const options = stub.options[0];
 			expect(options.sessionManager).toBeInstanceOf(SessionManager);
@@ -407,10 +460,188 @@ describe("delegate example extension", () => {
 			expect(options.tools).toBeUndefined();
 		});
 
+		it("links a persisted child to its parent's session file", async () => {
+			const stub = stubChild({ text: "answer" });
+			const parent = SessionManager.create(tempDir, tempDir);
+
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(parent));
+
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			// The child keeps its own file beside the parent's, and its header names the parent's file, so
+			// either side leads to the other. A nested delegation chains the same way: the grandchild's header
+			// names this child's file.
+			expect(childManager.getSessionDir()).toBe(parent.getSessionDir());
+			expect(childManager.getHeader()?.parentSession).toBe(parent.getSessionFile());
+			expect(childManager.getSessionId()).not.toBe(parent.getSessionId());
+		});
+
+		it("puts the child beside a parent opened from an arbitrary path", async () => {
+			const stub = stubChild({ text: "answer" });
+			// A parent opened with `pi --session <path>` keeps no session directory of its own: its file can
+			// sit anywhere, and getSessionDir() is the cwd default rather than the file's directory.
+			const parent = SessionManager.open(join(tempDir, "sessions", "parent.jsonl"), undefined, "/tmp");
+			const parentFile = parent.getSessionFile();
+			if (!parentFile) throw new Error("parent has no session file");
+			expect(parent.getSessionDir()).not.toBe(dirname(parentFile));
+
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(parent));
+
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			// The child lands beside the parent's file, not in the cwd default directory, and links back to it.
+			expect(childManager.getSessionDir()).toBe(dirname(parentFile));
+			expect(childManager.getHeader()?.parentSession).toBe(parentFile);
+		});
+
+		it("lists the child beside the parent with its parent path", async () => {
+			const stub = stubChild({ text: "answer" });
+			const dir = join(tempDir, "sessions");
+			const parent = SessionManager.open(join(dir, "parent.jsonl"), undefined, "/tmp");
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(parent));
+
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			// pi writes a session file once the session has a conversation message, so appending one puts the
+			// child's file on disk beside the parent's.
+			childManager.appendMessage({ role: "user", content: "task", timestamp: 1 });
+
+			const sessions = await SessionManager.list("/tmp", dir);
+			const child = sessions.find((session) => session.id === childManager.getSessionId());
+			// The session selector groups by this link, so the child shows under the parent.
+			expect(child?.parentSessionPath).toBe(parent.getSessionFile());
+		});
+
+		it("chains the grandchild's header to the child's session file", async () => {
+			const first = stubChild({ text: "answer" });
+			const parent = SessionManager.create(tempDir, tempDir);
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(parent));
+
+			const childManager = first.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			const childFile = childManager.getSessionFile();
+			if (!childFile) throw new Error("child has no session file");
+
+			// The child delegates again from its own manager: the grandchild lands beside the child's file and
+			// its header names that file, so the chain links both ways at every level.
+			const second = stubChild({ text: "answer" });
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(childManager));
+
+			const grandchildManager = second.options[0]?.sessionManager;
+			expect(grandchildManager?.getSessionDir()).toBe(dirname(childFile));
+			expect(grandchildManager?.getHeader()?.parentSession).toBe(childFile);
+		});
+
+		it("keeps the child in memory when the parent keeps no session file", async () => {
+			const stub = stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
+
+			expect(stub.options[0]?.sessionManager.getSessionFile()).toBeUndefined();
+		});
+
+		it("records which child ran and how deep it went", async () => {
+			const stub = stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
+
+			const childManager = stub.options[0]?.sessionManager;
+			expect(appended).toEqual([
+				{
+					customType: "delegate",
+					data: {
+						kind: "delegated",
+						sessionId: childManager?.getSessionId(),
+						sessionFile: undefined,
+						depth: 1,
+						aborted: false,
+					},
+				},
+			]);
+		});
+
+		it("names the child's session file when the child has one", async () => {
+			const stub = stubChild({ text: "answer" });
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.create(tempDir, tempDir)),
+			);
+
+			const childManager = stub.options[0]?.sessionManager;
+			expect(appended.at(-1)).toMatchObject({
+				customType: "delegate",
+				data: { kind: "delegated", sessionFile: childManager?.getSessionFile(), depth: 1 },
+			});
+			expect(childManager?.getSessionFile()).toBeDefined();
+		});
+
+		it("omits the child's session file when a run aborted before its first message", async () => {
+			stubChild({ text: "answer" });
+			const controller = new AbortController();
+			controller.abort();
+
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				controller.signal,
+				undefined,
+				createContext(SessionManager.create(tempDir, tempDir)),
+			);
+
+			// The stub child produced no message, so pi never wrote its session file even though the parent is
+			// persisted: the entry names the run and omits the path rather than dangling one.
+			const entry = appended.at(-1);
+			expect(entry?.customType).toBe("delegate");
+			const data = entry?.data as { kind: string; aborted: boolean; sessionFile?: string; stopReason?: string };
+			expect(data.kind).toBe("delegated");
+			expect(data.aborted).toBe(true);
+			expect(data.sessionFile).toBeUndefined();
+			expect(data.stopReason).toBeUndefined();
+		});
+
+		it("records the child's stop reason so completion, cancellation and failure differ", async () => {
+			for (const stopReason of ["stop", "aborted", "error"] as const) {
+				stubChild({ text: "answer", stopReason });
+				await tool.execute(
+					"test",
+					{ task: "task" },
+					undefined,
+					undefined,
+					createContext(SessionManager.inMemory(tempDir)),
+				);
+				expect(appended.at(-1)).toMatchObject({
+					customType: "delegate",
+					data: { kind: "delegated", stopReason },
+				});
+			}
+		});
+
 		it("leaves the child session alive after the call", async () => {
 			const { child } = stubChild({ text: "answer" });
 
-			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			expect(child.dispose).not.toHaveBeenCalled();
 		});
@@ -418,7 +649,13 @@ describe("delegate example extension", () => {
 		it("copies the parent's provider registrations into the child runtime", async () => {
 			const stub = stubChild({ text: "answer" });
 
-			await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			const childRuntime = (await mocks.modelRuntimeCreate.mock.results[0]?.value) as {
 				registerNativeProvider: ReturnType<typeof vi.fn>;
@@ -437,7 +674,13 @@ describe("delegate example extension", () => {
 			let reloadOrder = 0;
 
 			try {
-				await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+				await tool.execute(
+					"test",
+					{ task: "task" },
+					undefined,
+					undefined,
+					createContext(SessionManager.inMemory(tempDir)),
+				);
 				expect(reload).toHaveBeenCalledTimes(1);
 				reloadOrder = reload.mock.invocationCallOrder[0];
 			} finally {
@@ -480,7 +723,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			const snapshots = setWidget.mock.calls.map((call) => call[1] as string[] | undefined).filter(Boolean);
@@ -515,7 +758,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			const snapshots = setWidget.mock.calls.flatMap((call) => {
@@ -557,7 +800,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			const markers = [
@@ -582,7 +825,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
@@ -597,7 +840,7 @@ describe("delegate example extension", () => {
 				{ task: "count the TypeScript files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(setStatus.mock.calls.at(0)).toEqual(["delegate", "delegate: count the TypeScript files (L1)"]);
@@ -612,7 +855,7 @@ describe("delegate example extension", () => {
 				{ task: "count the TypeScript files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(setStatus.mock.calls.at(-1)).toEqual(["delegate", undefined]);
@@ -645,7 +888,7 @@ describe("delegate example extension", () => {
 				{ task: "count the TypeScript files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			const labels = setStatus.mock.calls.map((call) => call[1]);
@@ -671,7 +914,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			const shown = widgetLines(setWidget).at(-1) ?? [];
@@ -708,7 +951,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			const shown = widgetLines(setWidget).at(-1) ?? [];
@@ -729,7 +972,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: false, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: false, setWidget }),
 			);
 
 			expect(setWidget).not.toHaveBeenCalled();
@@ -744,7 +987,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
 
@@ -852,7 +1095,7 @@ describe("delegate example extension", () => {
 				{ task: "second" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
 			);
 
 			// A root session registers a sink for its own child, not for itself, so nothing is reported up and
@@ -959,7 +1202,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			// The tally is never cleared, so it is what remains on the footer once the label is dropped.
@@ -995,7 +1238,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			// The figure moves during the run, so the parent sees a nested delegation's spend before the
@@ -1015,7 +1258,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑169 ↓289 · 12k cache");
@@ -1030,7 +1273,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑0 ↓0");
@@ -1057,7 +1300,13 @@ describe("delegate example extension", () => {
 			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
 			const setStatus = vi.fn();
 			const options = { hasUI: true, setWidget: () => {}, setStatus };
-			await tool.execute("test", { task: "first" }, undefined, undefined, createContext({}, options));
+			await tool.execute(
+				"test",
+				{ task: "first" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), options),
+			);
 			const childManager = stub.options.at(-1)?.sessionManager;
 			if (!childManager) throw new Error("no child session was created");
 
@@ -1077,7 +1326,13 @@ describe("delegate example extension", () => {
 			const stub = stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
 			const setStatus = vi.fn();
 			const options = { hasUI: true, setWidget: () => {}, setStatus };
-			await tool.execute("test", { task: "first" }, undefined, undefined, createContext({}, options));
+			await tool.execute(
+				"test",
+				{ task: "first" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), options),
+			);
 			const childManager = stub.options.at(-1)?.sessionManager;
 			if (!childManager) throw new Error("no child session was created");
 
@@ -1152,7 +1407,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			// The child stays subscribed once the delegation has returned, so `/child` spend still counts.
@@ -1176,12 +1431,154 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			// What the child paid to compress its own history is spend like any other, and pi's own footer
 			// counts it too.
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
+		});
+
+		it("records what the delegation spent in the parent's session", async () => {
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
+
+			// One record per run, named after the model the child ran. The cost block stays zero: the tally
+			// counts tokens and carries no prices.
+			expect(usageRecords).toEqual([
+				{
+					kind: "subagent",
+					provider: "faux",
+					model: "faux-model",
+					usage: {
+						input: 1200,
+						output: 340,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 1540,
+						cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+					},
+				},
+			]);
+		});
+
+		it("records one entry per run, not per message", async () => {
+			stubChild({
+				events: [
+					{ type: "message_end", message: messageWithUsage(700, 100) },
+					{ type: "message_end", message: messageWithUsage(500, 240) },
+				],
+			});
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
+
+			expect(usageRecords).toHaveLength(1);
+			expect(usageRecords[0]?.usage).toMatchObject({ input: 1200, output: 340 });
+		});
+
+		it("records only what the current run spent", async () => {
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(1000, 0) }] });
+			const manager = SessionManager.inMemory(tempDir);
+
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager));
+
+			// The shared tally holds both runs' tokens; each record carries only the run it belongs to.
+			expect(usageRecords.map((record) => record.usage.input)).toEqual([1000, 1000]);
+		});
+
+		it("records each concurrent delegation's own tokens, not the shared total", async () => {
+			// Two delegate calls in one assistant message run concurrently (the agent loop runs a message's
+			// tool calls with Promise.all). Each record must carry only its own child's spend; a snapshot of
+			// the shared total would report both at 3000.
+			const first = createFakeChild({ events: [{ type: "message_end", message: messageWithUsage(1000, 0) }] });
+			const second = createFakeChild({ events: [{ type: "message_end", message: messageWithUsage(0, 2000) }] });
+			const setStatus = vi.fn();
+			const created: CreateOptions[] = [];
+			mocks.createAgentSession.mockImplementation(async (createOptions: CreateOptions) => {
+				created.push(createOptions);
+				return { session: created.length === 1 ? first.child : second.child };
+			});
+
+			const manager = SessionManager.inMemory(tempDir);
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			await Promise.all([
+				tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager, options)),
+				tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager, options)),
+			]);
+
+			expect(usageRecords).toHaveLength(2);
+			const usages = usageRecords.map((record) => record.usage);
+			expect(usages).toContainEqual(expect.objectContaining({ input: 1000, output: 0 }));
+			expect(usages).toContainEqual(expect.objectContaining({ input: 0, output: 2000 }));
+			// The footer total is the sum of both runs, not inflated by either reporting the other's spend.
+			expect(lastTally(setStatus)).toBe("delegations 2 · ↑1.0k ↓2.0k");
+		});
+
+		it("records what an errored run spent and leaves exactly one entry", async () => {
+			stubChild({
+				events: [{ type: "message_end", message: messageWithUsage(500, 60) }],
+				promptError: new Error("provider failed"),
+			});
+
+			await expect(
+				tool.execute(
+					"test",
+					{ task: "task" },
+					undefined,
+					undefined,
+					createContext(SessionManager.inMemory(tempDir)),
+				),
+			).rejects.toThrow("provider failed");
+
+			// The run failed after spending, and is still recorded once: one pointer entry, one usage record.
+			expect(appended).toHaveLength(1);
+			expect(appended[0]?.customType).toBe("delegate");
+			expect(usageRecords).toHaveLength(1);
+			expect(usageRecords[0]?.usage).toMatchObject({ input: 500, output: 60 });
+		});
+
+		it("skips the usage record when the context names no model", async () => {
+			stubChild({ events: [{ type: "message_end", message: messageWithUsage(500, 60) }] });
+
+			const ctx = { ...createContext(SessionManager.inMemory(tempDir)), model: undefined };
+			await tool.execute("test", { task: "task" }, undefined, undefined, ctx);
+
+			// Nothing to name the spend with. The run is still recorded and tallied; only the usage record
+			// is skipped.
+			expect(appended).toHaveLength(1);
+			expect(usageRecords).toHaveLength(0);
+		});
+
+		it("does not count a delegation's own usage record twice", async () => {
+			const recorded = SessionManager.inMemory(tempDir).appendUsage("subagent", "faux", "faux-model", usage(500, 0));
+			const setStatus = vi.fn();
+			stubChild({ events: [{ type: "entry_appended", entry: recorded }] });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+
+			// A delegation's record repeats spend the child's messages already counted, so the tally skips it;
+			// a record from anywhere else still counts ("counts usage the child recorded outside its transcript").
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑0 ↓0");
 		});
 
 		it("counts usage the child recorded outside its transcript", async () => {
@@ -1199,10 +1596,22 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑500 ↓0");
+		});
+
+		it("keeps a subagent usage record out of the model-visible context", () => {
+			const manager = SessionManager.inMemory(tempDir);
+			manager.appendMessage({ role: "user", content: "hello", timestamp: 1 });
+			manager.appendUsage("subagent", "faux", "faux-model", usage(500, 60));
+
+			// pi renders usage entries as no context messages, so the record pi's totals count never enters a
+			// model's window.
+			const projection = manager.buildSessionProjection();
+			expect(projection.messages).toHaveLength(1);
+			expect(projection.messages[0]?.role).toBe("user");
 		});
 
 		it("counts a tool result that carried usage", async () => {
@@ -1223,7 +1632,7 @@ describe("delegate example extension", () => {
 				{ task: "count the files" },
 				undefined,
 				undefined,
-				createContext({}, { hasUI: true, setWidget: () => {}, setStatus }),
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
@@ -1270,7 +1679,7 @@ describe("delegate example extension", () => {
 				{ task: "task" },
 				undefined,
 				(result) => updates.push(result as never),
-				createContext({}),
+				createContext(SessionManager.inMemory(tempDir)),
 			);
 
 			expect(updates.map((update) => update.content[0].text)).toEqual(["hello", "hello world"]);
@@ -1282,7 +1691,13 @@ describe("delegate example extension", () => {
 			const controller = new AbortController();
 			controller.abort();
 
-			await tool.execute("test", { task: "task" }, controller.signal, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				controller.signal,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			expect(calls.abort).toHaveBeenCalledTimes(1);
 		});
@@ -1291,7 +1706,13 @@ describe("delegate example extension", () => {
 			const { calls } = stubChild({ text: "answer" });
 			const controller = new AbortController();
 
-			await tool.execute("test", { task: "task" }, controller.signal, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "task" },
+				controller.signal,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 			controller.abort();
 
 			expect(calls.abort).not.toHaveBeenCalled();
@@ -1307,7 +1728,7 @@ describe("delegate example extension", () => {
 				{ task: "summarise this directory", expectation: "two sentences, no preamble" },
 				undefined,
 				undefined,
-				createContext({}),
+				createContext(SessionManager.inMemory(tempDir)),
 			);
 
 			expect(calls.prompts).toHaveLength(1);
@@ -1319,7 +1740,13 @@ describe("delegate example extension", () => {
 		it("sends a bare task when no expectation is given", async () => {
 			const { calls } = stubChild({ text: "answer" });
 
-			await tool.execute("test", { task: "summarise this directory" }, undefined, undefined, createContext({}));
+			await tool.execute(
+				"test",
+				{ task: "summarise this directory" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			expect(calls.prompts).toEqual(["summarise this directory"]);
 		});
@@ -1329,7 +1756,13 @@ describe("delegate example extension", () => {
 		it("returns the child's final text with its depth", async () => {
 			stubChild({ text: "the answer" });
 
-			const result = await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			const result = await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			expect(result.isError).toBeUndefined();
 			expect(result.content[0]).toMatchObject({ type: "text", text: "the answer" });
@@ -1339,7 +1772,13 @@ describe("delegate example extension", () => {
 		it("marks an errored child as an error result and keeps its streamed text", async () => {
 			stubChild({ stopReason: "error", deltas: ["half a thought"] });
 
-			const result = await tool.execute("test", { task: "task" }, undefined, undefined, createContext({}));
+			const result = await tool.execute(
+				"test",
+				{ task: "task" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir)),
+			);
 
 			expect(result.isError).toBe(true);
 			expect(result.content[0]).toMatchObject({ type: "text", text: "half a thought" });
@@ -1358,7 +1797,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("asks for a message when /child has none", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			const { calls } = stubChild({ text: "answer" });
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
@@ -1370,7 +1809,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("steers the child while its run is in flight", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			let release!: () => void;
 			const blocking = new Promise<void>((resolve) => {
@@ -1392,7 +1831,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("continues the child after its run has finished", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			const { calls } = stubChild({ text: "the answer" });
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
@@ -1403,8 +1842,52 @@ describe("delegate example extension", () => {
 			expect(notify).toHaveBeenCalledWith("the answer", "info");
 		});
 
+		it("reaches the child registered last when two delegations share a turn", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const notify = vi.fn();
+			// The agent loop runs one assistant message's tool calls concurrently, so both delegations
+			// overlap. The first session's creation is held open until the second has registered, which makes
+			// the order the registry sees deterministic: the second registers while the first is still
+			// starting, and the first registers last.
+			let releaseFirst!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseFirst = resolve;
+			});
+			let enteredFirst!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				enteredFirst = resolve;
+			});
+			const first = createFakeChild({ text: "first answer" });
+			const second = createFakeChild({ text: "second answer" });
+			let callCount = 0;
+			mocks.createAgentSession.mockImplementation(async () => {
+				const child = callCount === 0 ? first.child : second.child;
+				callCount += 1;
+				if (callCount === 1) {
+					enteredFirst();
+					await gate;
+				}
+				return { session: child };
+			});
+
+			const firstRun = tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+			await entered;
+			const secondRun = tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager));
+			await secondRun;
+			releaseFirst();
+			await firstRun;
+
+			await command("child").handler("keep going", createCommandContext(manager, { notify }));
+
+			// /child reaches the child registered last: the first delegation, once its session finished
+			// starting. The other keeps its own transcript but is no longer reachable.
+			expect(first.calls.prompts).toEqual(["first", "keep going"]);
+			expect(second.calls.prompts).toEqual(["second"]);
+			expect(notify).toHaveBeenCalledWith("first answer", "info");
+		});
+
 		it("stops the child session on request", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			const { calls } = stubChild({ text: "answer" });
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
@@ -1424,12 +1907,30 @@ describe("delegate example extension", () => {
 		});
 
 		it("writes the child transcript to a file", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			stubChild({ text: "answer", messages: [fauxAssistantMessage("the child looked around")] });
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
 
 			await command("child-log").handler("", createCommandContext(manager, { notify }));
+
+			const message = notify.mock.calls[0][0] as string;
+			const path = message.slice(message.lastIndexOf(" ") + 1);
+			expect(readFileSync(path, "utf8")).toContain("the child looked around");
+			rmSync(path);
+		});
+
+		it("writes the live transcript of a persisted child", async () => {
+			const stub = stubChild({ text: "answer", messages: [fauxAssistantMessage("the child looked around")] });
+			const parent = SessionManager.create(tempDir, tempDir);
+			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(parent));
+
+			// The child keeps a session file of its own beside the parent's, and /child-log still reads its
+			// live transcript from the session state.
+			const childManager = stub.options[0]?.sessionManager;
+			expect(childManager?.getSessionFile()).toBeDefined();
+			const notify = vi.fn();
+			await command("child-log").handler("", createCommandContext(parent, { notify }));
 
 			const message = notify.mock.calls[0][0] as string;
 			const path = message.slice(message.lastIndexOf(" ") + 1);
@@ -1446,7 +1947,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("reports when the child produced no text", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			stubChild({});
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
@@ -1457,7 +1958,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("continues rather than steers a child whose run failed", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			// The failure happens once: after it, the child answers again.
 			const childOptions = { promptError: new Error("provider failed") as Error | undefined };
@@ -1493,7 +1994,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("keeps the activity view when the child's run fails", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const setWidget = vi.fn();
 			stubChild({ promptError: new Error("provider failed") });
 
@@ -1531,7 +2032,7 @@ describe("delegate example extension", () => {
 			});
 			const setWidget = vi.fn<WidgetSetter>();
 			const notify = vi.fn();
-			const manager: object = {};
+			const manager: object = SessionManager.inMemory(tempDir);
 			stubChild({ text: "answer", promptWait: blocking, events, messages });
 			const run = tool.execute(
 				"test",
@@ -1613,7 +2114,7 @@ describe("delegate example extension", () => {
 		});
 
 		it("has nothing to develop once the run ended", async () => {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			stubChild({
 				text: "answer",
@@ -1657,7 +2158,7 @@ describe("delegate example extension", () => {
 	/** `/child-log` renders the child's transcript, one line per message. */
 	describe("child transcript rendering", () => {
 		async function logFile(messages: AgentMessage[]): Promise<string> {
-			const manager = {};
+			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			stubChild({ text: "answer", messages });
 			await tool.execute("test", { task: "task" }, undefined, undefined, createContext(manager));
@@ -1742,6 +2243,29 @@ describe("delegate example extension", () => {
 					"the child's answer",
 				);
 			}
+		});
+
+		it("appends exactly one delegate entry per run and copies no child transcript", async () => {
+			stubChild({ text: "the child's answer", messages: [fauxAssistantMessage("internal step")] });
+			const harness = await createHarness({ extensionFactories: [delegateExtension] });
+			harnesses.push(harness);
+			harness.setResponses([
+				fauxAssistantMessage(fauxToolCall("delegate", { task: "summarise" }), { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+
+			await harness.session.prompt("delegate the work");
+
+			// One run, one pointer entry in the parent's transcript.
+			const delegateEntries = harness.sessionManager
+				.getEntries()
+				.filter((entry) => entry.type === "custom" && entry.customType === "delegate");
+			expect(delegateEntries).toHaveLength(1);
+
+			// The child's own transcript stays in the child's session: only its final text reaches the parent.
+			const texts = harness.session.messages.map(getMessageText);
+			expect(texts).not.toContain("internal step");
+			expect(texts).toContain("the child's answer");
 		});
 	});
 });
