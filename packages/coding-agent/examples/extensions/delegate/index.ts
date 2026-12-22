@@ -659,10 +659,15 @@ export default function (pi: ExtensionAPI) {
 
 			// The replaced child loses its subscriber: two subscriptions on one tally would draw widget lines
 			// for a session the parent no longer reaches. Its relay goes with it, or a sink still pointing at
-			// the finished run's view keeps that view alive.
+			// the finished run's view keeps that view alive. A replaced child whose run is still in flight keeps
+			// its subscriber, or its spend would never be counted: two delegate calls in one assistant message
+			// run concurrently, and the second's teardown must not unsubscribe the first. The in-flight one
+			// reclaims itself in its own `finally`, once it has recorded what it spent.
 			const replaced = childSessions.get(ctx.sessionManager);
-			replaced?.dispose();
-			if (replaced) nestedRelay.delete(replaced.manager);
+			if (replaced && !replaced.running) {
+				replaced.dispose();
+				nestedRelay.delete(replaced.manager);
+			}
 
 			const { session: child } = await createAgentSession({
 				sessionManager: childManager,
@@ -867,6 +872,13 @@ export default function (pi: ExtensionAPI) {
 				// No model in the context means nothing to name the spend with; the child's own session file
 				// still carries the model its entries ran on.
 				if (ctx.model) pi.appendUsage(subagentUsage(spent, ctx.model));
+				// A sibling delegation replaced this child mid-run, so its handle is no longer this session's
+				// child: the subscriber it kept while running is now the only leak left, so detach it here —
+				// after the record above, which is what the subscriber was counting.
+				if (childSessions.get(ctx.sessionManager) !== handle) {
+					handle.dispose();
+					nestedRelay.delete(handle.manager);
+				}
 			}
 
 			// The child session is left alive on purpose, so the run can still be inspected or stopped
