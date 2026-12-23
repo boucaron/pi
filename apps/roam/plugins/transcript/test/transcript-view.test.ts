@@ -1405,6 +1405,24 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				assert.equal((await scrolled(w.page.browser)).atEnd, true, "and takes the list to the end");
 			});
 
+			it("shows no outline after a press on its text and a key", async () => {
+				const pressed = await w.session("Pressed list");
+				await w.writer(pressed, (probe) => probe.stream({ text: "Press here.", deltas: 1 }, context));
+				await w.show(pressed);
+				const b = w.page.browser;
+				await b.click("[data-transcript-scroller] [data-transcript-answer] p");
+				await b.enter();
+				// `keyed`: the browser would draw its own ring there (a press alone draws none, a key after it does).
+				assert.deepEqual(
+					await read(
+						w,
+						`(() => { const list = document.querySelector("[data-transcript-scroller]");
+							return { keyed: list.matches(":focus-visible"), outline: getComputedStyle(list).outlineStyle }; })()`,
+					),
+					{ keyed: true, outline: "none" },
+				);
+			});
+
 			it("a step's thinking streaming after tool calls: the list is as tall as its rows, and no to-end button at the end", async () => {
 				const steps = await w.session("Steps");
 				await w.show(steps);
@@ -1512,38 +1530,62 @@ describe("the transcript on a page", { skip: BROWSER_SKIP }, () => {
 				assert.deepEqual(await attributeValues(w.page, "data-revealing"), [], "nothing written in on opening");
 			});
 
-			it("writes nothing in while the text streams under reduced motion, then shows it whole", async () => {
-				const reduced = await w.session("Reduced");
-				await w.show(reduced);
-				await w.page.browser.call("Emulation.setEmulatedMedia", {
-					features: [{ name: "prefers-reduced-motion", value: "reduce" }],
-				});
-				try {
-					await w.writer(reduced, (probe) => probe.say({ from: w.reader, text: "answer slowly" }, context));
-					await w.writer(reduced, (probe) =>
-						probe.stream({ text: "Half of the answer, still streaming.", deltas: 1, commit: false }, context),
-					);
-					await w.page.browser.wait(
-						`document.querySelector("[data-transcript-answer] [data-revealing]") !== null`,
-					);
-					await frames(w.page.browser, 10);
-					// The whole text is hidden while it streams: one range from its start to its end.
-					assert.equal(
-						await read(
-							w,
-							`(() => { const [range] = CSS.highlights.get("elanor-reveal-hidden") ?? []; return range?.toString(); })()`,
-						),
-						"Half of the answer, still streaming.",
-					);
-					await w.writer(reduced, (probe) =>
-						probe.stream({ text: "Half of the answer, still streaming. Now whole.", deltas: 1 }, context),
-					);
-					await w.page.browser.wait(`document.querySelector("[data-revealing]") === null`);
-					await w.shows('[data-transcript-answer="final"] button');
-				} finally {
-					await w.page.browser.call("Emulation.setEmulatedMedia", { features: [] });
-				}
-			});
+			it(
+				"shows text as it streams under reduced motion and the footer without a fade on completion",
+				{ skip: look.viewport.phone === true },
+				async () => {
+					const reduced = await w.session("Reduced");
+					await w.show(reduced);
+					await w.page.browser.call("Emulation.setEmulatedMedia", {
+						features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+					});
+					try {
+						await w.writer(reduced, async (probe) => {
+							await probe.say({ from: w.reader, text: "answer slowly" }, context);
+							await probe.busy({ on: true }, context);
+						});
+						await w.shows("[data-transcript-working]");
+						const startedAt = ids.epochMs(Date.now());
+						const answer = `document.querySelector("[data-transcript-answer] [data-transcript-markdown]")`;
+						for (const text of ["Half of the answer,", "Half of the answer, still streaming."]) {
+							await w.writer(reduced, (probe) =>
+								probe.stream({ text, startedAt, deltas: 1, commit: false }, context),
+							);
+							await w.page.browser.wait(`${answer}?.textContent === ${JSON.stringify(text)}`);
+							assert.ok(
+								await read(
+									w,
+									`![...(CSS.highlights.get("elanor-reveal-hidden") ?? [])].some((range) => !range.collapsed)`,
+								),
+								"no hidden letters while streaming",
+							);
+							await w.page.browser.wait(
+								`${answer}.checkVisibility({ visibilityProperty: true, opacityProperty: true })`,
+							);
+							assert.ok(await w.gone("[data-transcript-answer-foot]"), "no footer before completion");
+						}
+						await w.writer(reduced, (probe) =>
+							probe.stream(
+								{ text: "Half of the answer, still streaming. Now whole.", startedAt, deltas: 1 },
+								context,
+							),
+						);
+						await w.page.browser.wait(`document.querySelector("[data-revealing]") === null`);
+						await w.shows('[data-transcript-answer="final"] button');
+						const foot = `document.querySelector("[data-transcript-answer-foot][data-arrived]")`;
+						assert.ok(
+							await read(w, `${foot}.closest("[data-handover]") !== null`),
+							"the answer replaced the waiting line",
+						);
+						assert.equal(await read(w, `getComputedStyle(${foot}).animationName`), "none", "no footer fade");
+						assert.ok(
+							await read(w, `${foot}.checkVisibility({ visibilityProperty: true, opacityProperty: true })`),
+						);
+					} finally {
+						await w.page.browser.call("Emulation.setEmulatedMedia", { features: [] });
+					}
+				},
+			);
 
 			// Max's Ticker spec, "A shorter thought after a longer one" and "The turn is over".
 			it("keeps a longer thought's room in its line until the run is over, then the end comes down", async () => {

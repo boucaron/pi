@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- `exec`'s `timeout` and `aborted` errors carry `exitCode` and `exitedAfterMs` when the command's process had exited before, so only what it left running still wrote to its pipes; `RemoteExecutionEnv` and `DaemonCommandsExecutionEnv` give them as `ExecutionError.exited` on a timeout ([#11613](https://github.com/earendil-works/pi/issues/11613)).
+
+### Changed
+
+- On macOS, `pi-env install` starts the agent through the Pi Roam app when it is installed, so the agent and what it runs have the app's privacy permissions and prompts name Pi Roam (`docs/agent.md`, "Services").
+
+### Fixed
+
+- On Windows the daemon, `ssh` and `ssh-keygen` start without a console window: a Pi worker starting its pi-env daemon no longer opens a terminal window.
+- On macOS, kept terminals open under a `TMPDIR` too long for their socket paths (a Nix shell's): the runtime folder is then in the per-user temporary folder, where daemons with the default `TMPDIR` find them too ([#13550](https://github.com/earendil-works/pi/issues/13550)).
+
 ## [1.11.0] - 2026-12-21
 
 ### Breaking Changes

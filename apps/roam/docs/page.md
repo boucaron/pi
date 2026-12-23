@@ -505,7 +505,20 @@ slotOf(host, DocumentEditing, document).set(false); // the same outside React: r
   that stays outside slots (below). A value you copy out once (a snapshot taken as a list opens, the model picker's
   recent providers) is `initial` if taken that early; read it again at the next use rather than keeping the first copy.
   A `set` before then reads back at once and wins over the stored record; it answers `true`, meaning queued, not saved,
-  with no later answer (`false` at once where storage is known absent): a caller that must know waits for `Me`.
+  with no later answer (`false` at once where storage is known absent): a caller that must know waits for the slot's
+  `ready`.
+- Before an effect sets a stored slot, wait for the **slot** to know the person (even `useMe` can answer a tick
+  earlier), or the effect can overwrite the saved value with `initial`; a person's deliberate choice needn't wait.
+
+  ```ts
+  const mode = slotOf(useHost(), ChatModes, part);
+  const ready = useSyncExternalStore(mode.subscribe, mode.ready);
+  useEffect(() => { if (ready) mode.set(before => before ?? suggested); }, [ready, mode, suggested]);
+  ```
+
+  `ready()` is true at once for a plain slot, and for a stored slot once `Me` has answered the slot, even for an
+  agent (no record) or when the value stays `initial`. A read then takes the record into account. If the screen
+  waits for this, show a failed `Me` (`useHeld(Me, {}, ["me"])`) rather than leaving a loading screen up.
 - A stored slot holds JSON (`StoredSlotValue`, and the compiler refuses `stored` for a slot whose whole type isn't
   one): `null` says absence, since a record can't hold `undefined`
   (`pageSlot<number | null>("width", { initial: null, stored: { version: 1, schema: nullable(num()) } })`).
@@ -851,7 +864,8 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
   `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
   swipes, Escape and focus (`plugins/things/row-sheet.tsx`). For form fields wrap the portal in
-  `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
+  `Drawer.VirtualKeyboardProvider`, but on Android (ERNDL-1987), and keep the drawer above the keyboard
+  (`plugins/home/act.tsx`).
 - **A question before an act**: a row's act asks in place, `ConfirmPopover {
   trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
   every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
@@ -1172,9 +1186,9 @@ useCommand(NewTerminal, canMake ? () => create.run((ctx) => terminals.create({ a
   focus's path (a hidden tab's view keeps its handler but holds no focus), so a command of a view nobody shows does
   nothing and the key goes on to the browser. A handler that asks first answers `{ page: <MovePage … /> }`: Cmd+K opens
   on that page, which draws its choices with the commands plugin's `CommandGroup` and `CommandItem` (`/v1/web/commands`;
-  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up;
-  `onContinue` goes on within the page, Tab on the highlighted choice; `disabled` prevents both) and filters them by
-  `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
+  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up,
+  closing a menu opened on that page; `onContinue` goes on within the page, Tab on the highlighted choice; `disabled`
+  prevents both) and filters them by `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
   page's own to the field, a parent's before its parts').
   A control opens the menu on a titled page with `useOpenCommandMenu()`.
 - **Query actions** use the same command declaration and handler. Add
