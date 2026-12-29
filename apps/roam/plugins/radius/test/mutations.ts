@@ -262,8 +262,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "nobody makes a Radius machine by hand",
 		file: `${R}/contract.ts`,
-		find: "\tversion: 1,\n\tstate: { machine: MachineFacts,",
-		replace: "\tversion: 1,\n\tmake: { atLeast: editor },\n\tstate: { machine: MachineFacts,",
+		find: "\tplaceAtLeast: { people: editor, agents: admin },\n\tstate: { machine: MachineFacts,",
+		replace:
+			"\tplaceAtLeast: { people: editor, agents: admin },\n\tmake: { atLeast: editor },\n\tstate: { machine: MachineFacts,",
 		tests: MACHINE,
 		fails: "the owner isn't offered a Radius machine to make",
 	},
@@ -881,7 +882,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "const answer = await enrolling.overlap((ctx) => manage.enroll({}, ctx));",
 		replace: "const answer = await enrolling.run((ctx) => manage.enroll({}, ctx));",
 		tests: [`${R}/test/account-machines.test.tsx`],
-		fails: "install code-2",
+		fails: 'shows code-1: ""',
 	},
 	{
 		rule: "ERNDL-1793: a closed opening's late refusal never shows on a newer one",
@@ -889,7 +890,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "if (mine === asking.current) setAsked(answer);",
 		replace: "setAsked(answer);",
 		tests: [`${R}/test/account-machines.test.tsx`],
-		fails: "no earlier opening's refusal",
+		fails: "a closed opening's refusal shows",
 	},
 	{
 		rule: "a channel's end closes the loopback socket it paused, reading Pi Roam's answer to its close",

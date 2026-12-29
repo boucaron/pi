@@ -90,7 +90,7 @@ import {
 import * as v1worker from "@earendil-works/pi-roam/v1/worker";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { acceptInstalls } from "./accepted-installs.ts";
-import { mintedFolder } from "./api/v1/shared/ids.ts";
+import { mintedFolder, type PersonId } from "./api/v1/shared/ids.ts";
 import {
 	callerKey,
 	HEAD_SIGNED_OUT,
@@ -106,6 +106,7 @@ import { ApplyRecords } from "./apply-records.ts";
 import { Applying } from "./applying.ts";
 import { BaseRecords, type Bases, INSTALLED_BASES } from "./base-code.ts";
 import { baseRoutes } from "./base-routes.ts";
+import { sweepCache } from "./cache-sweep.ts";
 import { ConfigFiles, configCandidates } from "./config/config-file.ts";
 import type { OpenedConfig } from "./config/config-reader.ts";
 import { type Listening, PiConfigFile } from "./config/pi-config.ts";
@@ -176,6 +177,8 @@ export type ServerOptions = {
 	readonly shipped: readonly ShippedRoot[];
 	/** Whether the shipped roots are an installed release's: listed once, never watched (Chord infers nothing). */
 	readonly installed?: true;
+	/** A test job guards this built-in root against edits: list once, without changing its source selection policy. */
+	readonly fixedBuiltIns?: string;
 	/** A test server's own roots (`testServer({ plugins })`): required, the owner's. */
 	readonly tested?: readonly string[];
 	/**
@@ -215,6 +218,8 @@ export type ServerOptions = {
 	readonly workerIdleMs?: number;
 	/** Pi Roam's version, for the command's `status`. */
 	readonly version: string;
+	/** Which build of it runs, for the command's `status`; none in a checkout. */
+	readonly build?: string | null;
 	/** Where its host records telemetry (none by default): a test server's in-memory recorder, for counted work. */
 	readonly telemetry?: TelemetryContext;
 	/** Facets of the server's own besides the base's, loaded with them (the memory test's telemetry ingest). */
@@ -229,6 +234,8 @@ export type ServerOptions = {
 	 * builds every facet (Chord's decision "A facet build cache for test harnesses").
 	 */
 	readonly facetCache?: FacetCache;
+	/** The server facets' compiled code, shared by a test run. Without one, this Pi's own, as for its workers. */
+	readonly codeCache?: CodeCache;
 	/**
 	 * The host packages' names plugin builds check ES imports against (a test harness's, shared by its process's
 	 * servers); the server's own over `PLUGIN_HOSTS` when absent.
@@ -565,7 +572,10 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		const plugins = new ObservedPlugins(
 			createPlugins(
 				{
-					roots,
+					roots:
+						options.fixedBuiltIns === undefined
+							? roots
+							: roots.map((root) => (root.path === options.fixedBuiltIns ? { ...root, installed: true } : root)),
 					select: hook.select,
 					api: options.api ?? PLUGIN_API,
 					kinds: KINDS,
@@ -575,8 +585,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					// The API modules answer their names (bundling `/v1/server` to read them took about 260 ms, `/v1/worker` about
 					// 180 ms at the first worker start); `/v1/worker` is loaded for this alone (about 8 MB, once).
 					hostExports: options.hostExports ?? new HostExports(PLUGIN_HOSTS, NAMED_MODULES),
-					// The facets' compiled code, the workers' too (their start names this folder).
-					codeCache: new CodeCache(join(dirs.cache, "v8")),
+					codeCache: options.codeCache ?? new CodeCache(join(dirs.cache, "v8")),
 					onError: (error) => options.onError({ kind: "plugins", error }),
 				},
 				context,
@@ -769,6 +778,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			failedStarts: options.failedStarts,
 			log: serverLog(dirs.state),
 			closeLinks: (signIn) => signInLinks.close(signIn),
+			nameLinks: (names) => nameLinks(host, names, own.context),
 			newPlugin: async (request, ctx) => {
 				// One name rule: a name any plugin of this Pi has, a source's, a root's or a built-in's, is taken.
 				if (plugins.rows().byName(request.name) !== undefined)
@@ -902,10 +912,13 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			host: listen.host,
 			publicHosts: options.publicHosts ?? [],
 			version: options.version,
+			build: options.build ?? null,
 			startedAt: epochNow(),
 			failedStarts: options.failedStarts,
 		};
 		answering.host = host;
+		// Nobody waits for it, and it never fails.
+		void sweepCache(dirs.cache, own.context.abortSignal);
 		return {
 			dataDir,
 			port: listening.port,
@@ -1083,6 +1096,7 @@ type Answering = {
 				readonly host: ListenHost;
 				readonly publicHosts: readonly string[];
 				readonly version: string;
+				readonly build: string | null;
 				readonly startedAt: EpochMs;
 				readonly failedStarts: readonly FailedStart[];
 		  };
@@ -1230,6 +1244,19 @@ function linkOpened(
 		if (end !== undefined) ends.push({ plugin, end });
 	}
 	return ends.length === 0 ? undefined : disposerOf(ends);
+}
+
+/** Gives the open links of the people in `names` their name now (`ServerRuntime.nameLinks`). */
+export function nameLinks(
+	host: Pick<Host<PiRoamPrincipal>, "updatePrincipal">,
+	names: ReadonlyMap<PersonId, string>,
+	context: Context,
+): void {
+	host.updatePrincipal((principal) => {
+		if (principal.kind !== "person") return undefined;
+		const name = names.get(principal.person);
+		return name === undefined || name === principal.name ? undefined : { ...principal, name };
+	}, context);
 }
 
 /**
