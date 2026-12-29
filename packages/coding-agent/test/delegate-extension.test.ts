@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@ear
 import type { Usage } from "@earendil-works/pi-ai/compat";
 import { DefaultResourceLoader, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import type { Mock } from "vitest";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
 import type {
 	ExtensionAPI,
@@ -284,6 +284,24 @@ describe("delegate example extension", () => {
 		return { child, calls, options: created };
 	}
 
+	/** A child run held open, so a command reaches its child while the run is in flight. Passing one manager
+	 * to several calls puts their children in one registry, which is what addressing them by id needs. */
+	function heldRun(task: string, setWidget: Mock<WidgetSetter>, manager: object = SessionManager.inMemory(tempDir)) {
+		let release!: () => void;
+		const blocking = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const stub = stubChild({ text: "answer", promptWait: blocking });
+		const run = tool.execute(
+			"test",
+			{ task },
+			undefined,
+			undefined,
+			createContext(manager, { hasUI: true, setWidget }),
+		);
+		return { stub, release, run, manager };
+	}
+
 	/** Widget snapshots, skipping the final clear (which passes undefined). */
 	function widgetLines(setWidget: Mock<WidgetSetter>): string[][] {
 		return setWidget.mock.calls.map((call) => call[1]).filter((lines): lines is string[] => Array.isArray(lines));
@@ -303,6 +321,28 @@ describe("delegate example extension", () => {
 		const found = commands.get(name);
 		if (!found) throw new Error(`no ${name} command registered`);
 		return found;
+	}
+
+	/** Usage as a provider reports it; cache writes are zero throughout these tests. */
+	function usage(input: number, output: number, cache = 0): Usage {
+		return {
+			input,
+			output,
+			cacheRead: cache,
+			cacheWrite: 0,
+			totalTokens: input + output,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		};
+	}
+
+	/** An assistant message carrying usage, which is what the tally adds up. */
+	function messageWithUsage(input: number, output: number, cache = 0): AgentMessage {
+		return { ...fauxAssistantMessage("answer"), usage: usage(input, output, cache) };
+	}
+
+	/** The last tally text drawn, or undefined where no tally was drawn. */
+	function lastTally(setStatus: ReturnType<typeof vi.fn>): string | undefined {
+		return setStatus.mock.calls.filter((call) => call[0] === "delegate-tally").at(-1)?.[1];
 	}
 
 	beforeEach(() => {
@@ -563,6 +603,7 @@ describe("delegate example extension", () => {
 					customType: "delegate",
 					data: {
 						kind: "delegated",
+						child: "#1",
 						sessionId: childManager?.getSessionId(),
 						sessionFile: undefined,
 						depth: 1,
@@ -843,7 +884,7 @@ describe("delegate example extension", () => {
 				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
-			expect(setStatus.mock.calls.at(0)).toEqual(["delegate", "delegate: count the TypeScript files (L1)"]);
+			expect(setStatus.mock.calls.at(0)).toEqual(["delegate #1", "delegate #1: count the TypeScript files (L1)"]);
 		});
 
 		it("clears the footer status once the child finishes", async () => {
@@ -858,7 +899,7 @@ describe("delegate example extension", () => {
 				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
-			expect(setStatus.mock.calls.at(-1)).toEqual(["delegate", undefined]);
+			expect(setStatus.mock.calls.at(-1)).toEqual(["delegate #1", undefined]);
 		});
 
 		it("labels the grandchild while the child delegates again", async () => {
@@ -894,9 +935,9 @@ describe("delegate example extension", () => {
 			const labels = setStatus.mock.calls.map((call) => call[1]);
 			// The child is headless, so the parent draws the nested level from its own event stream: the
 			// grandchild's label replaces the child's while that call runs, and the child's label returns.
-			const nested = labels.indexOf("delegate: count the Markdown files (L2)");
+			const nested = labels.indexOf("delegate #1: count the Markdown files (L2)");
 			expect(nested).toBeGreaterThan(0);
-			expect(labels[nested + 1]).toBe("delegate: count the TypeScript files (L1)");
+			expect(labels[nested + 1]).toBe("delegate #1: count the TypeScript files (L1)");
 		});
 
 		it("shows the child's thinking as it happens", async () => {
@@ -1012,24 +1053,6 @@ describe("delegate example extension", () => {
 			},
 		];
 
-		/** A parent run held open, so a nested delegation happens while its view is still drawn. */
-		function heldRun(task: string, setWidget: Mock<WidgetSetter>) {
-			let release!: () => void;
-			const blocking = new Promise<void>((resolve) => {
-				release = resolve;
-			});
-			const stub = stubChild({ text: "answer", promptWait: blocking });
-			const manager: object = SessionManager.inMemory(tempDir);
-			const run = tool.execute(
-				"test",
-				{ task },
-				undefined,
-				undefined,
-				createContext(manager, { hasUI: true, setWidget }),
-			);
-			return { stub, release, run, manager };
-		}
-
 		it("draws a grandchild's activity one level deeper in the parent widget", async () => {
 			const parentSetWidget = vi.fn<WidgetSetter>();
 			const childSetWidget = vi.fn<WidgetSetter>();
@@ -1129,21 +1152,21 @@ describe("delegate example extension", () => {
 			await run;
 		});
 
-		it("drops the relay of the child a later delegation replaced", async () => {
+		it("keeps the relay of a finished concurrent child for its next turn", async () => {
 			const parentSetWidget = vi.fn<WidgetSetter>();
 			const first = heldRun("first", parentSetWidget);
 			await new Promise((resolve) => setImmediate(resolve));
 			const firstManager = first.stub.options.at(-1)?.sessionManager;
 			if (!firstManager) throw new Error("no child session was created");
 
-			// The second delegation replaces the child: its relay is the one that stays reachable.
+			// A later delegation no longer replaces the first child, so its relay survives the run: when a
+			// continued turn draws a fresh panel, a grandchild below the child still reaches it.
 			const second = heldRun("second", parentSetWidget);
 			await new Promise((resolve) => setImmediate(resolve));
-			const secondManager = second.stub.options.at(-1)?.sessionManager;
-			if (!secondManager) throw new Error("no child session was created");
 			first.release();
 			await first.run;
 
+			first.stub.calls.listeners[0]?.({ type: "turn_start" });
 			stubChild({ text: "answer", events: grandchildEvents });
 			await tool.execute(
 				"test",
@@ -1151,16 +1174,6 @@ describe("delegate example extension", () => {
 				undefined,
 				undefined,
 				createContext(firstManager, { hasUI: false, setWidget: vi.fn() }),
-			);
-			expect(widgetLines(parentSetWidget).flat()).not.toContainEqual(expect.stringContaining("↳"));
-
-			stubChild({ text: "answer", events: grandchildEvents });
-			await tool.execute(
-				"test",
-				{ task: "live" },
-				undefined,
-				undefined,
-				createContext(secondManager, { hasUI: false, setWidget: vi.fn() }),
 			);
 			const shown = widgetLines(parentSetWidget).at(-1) ?? [];
 			expect(shown).toContainEqual("  ↳ ~ thinking looking at src");
@@ -1171,28 +1184,6 @@ describe("delegate example extension", () => {
 	});
 
 	describe("delegation tally", () => {
-		/** The last tally text drawn, or undefined where no tally was drawn. */
-		function lastTally(setStatus: ReturnType<typeof vi.fn>): string | undefined {
-			return setStatus.mock.calls.filter((call) => call[0] === "delegate-tally").at(-1)?.[1];
-		}
-
-		/** Usage as a provider reports it; cache writes are zero throughout these tests. */
-		function usage(input: number, output: number, cache = 0): Usage {
-			return {
-				input,
-				output,
-				cacheRead: cache,
-				cacheWrite: 0,
-				totalTokens: input + output,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			};
-		}
-
-		/** An assistant message carrying usage, which is what the tally adds up. */
-		function messageWithUsage(input: number, output: number, cache = 0): AgentMessage {
-			return { ...fauxAssistantMessage("answer"), usage: usage(input, output, cache) };
-		}
-
 		it("adds what the child spent and keeps it after the run", async () => {
 			const setStatus = vi.fn();
 			stubChild({ events: [{ type: "message_end", message: messageWithUsage(1200, 340) }] });
@@ -1207,7 +1198,7 @@ describe("delegate example extension", () => {
 
 			// The tally is never cleared, so it is what remains on the footer once the label is dropped.
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
-			expect(setStatus.mock.calls.some((call) => call[0] === "delegate" && call[1] === undefined)).toBe(true);
+			expect(setStatus.mock.calls.some((call) => call[0] === "delegate #1" && call[1] === undefined)).toBe(true);
 		});
 
 		it("updates the tally while the child is still running", async () => {
@@ -1638,7 +1629,7 @@ describe("delegate example extension", () => {
 			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓340");
 		});
 
-		it("detaches the child a later delegation replaced and keeps the live one", async () => {
+		it("keeps both concurrent children subscribed", async () => {
 			const stub = stubChild();
 			const setStatus = vi.fn();
 			const options = { hasUI: true, setWidget: () => {}, setStatus };
@@ -1647,12 +1638,30 @@ describe("delegate example extension", () => {
 			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager, options));
 			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager, options));
 
-			// One subscription per delegation. The first is detached when the second replaces it, so a stale
-			// child cannot keep drawing the footer of a session the parent no longer steers.
+			// One subscription per delegation, and neither is detached by the other: each child keeps its own
+			// slot, so either stays steerable and counted. Eviction or the session ending detaches them.
 			expect(stub.calls.unsubscribed).toHaveLength(2);
-			expect(stub.calls.unsubscribed[0]).toHaveBeenCalled();
+			expect(stub.calls.unsubscribed[0]).not.toHaveBeenCalled();
 			expect(stub.calls.unsubscribed[1]).not.toHaveBeenCalled();
 			expect(lastTally(setStatus)).toBe("delegations 2 · ↑0 ↓0");
+		});
+
+		it("drops the oldest finished child past the bound", async () => {
+			const stub = stubChild();
+			const options = { hasUI: false, setWidget: () => {} };
+			const manager: object = SessionManager.inMemory(tempDir);
+
+			for (let i = 0; i < 9; i++) {
+				await tool.execute("test", { task: `task ${i}` }, undefined, undefined, createContext(manager, options));
+			}
+
+			// Nine children exceed the bound of eight live ones: the first finished child is dropped and its
+			// subscription detached, while every newer child keeps its slot.
+			expect(stub.calls.unsubscribed).toHaveLength(9);
+			expect(stub.calls.unsubscribed[0]).toHaveBeenCalled();
+			for (const unsubscribe of stub.calls.unsubscribed.slice(1)) {
+				expect(unsubscribe).not.toHaveBeenCalled();
+			}
 		});
 
 		it("detaches the child when the parent session ends", async () => {
@@ -1792,8 +1801,9 @@ describe("delegate example extension", () => {
 			const notify = vi.fn();
 
 			await command("child").handler("go", createCommandContext({}, { notify }));
+			await command("children").handler("", createCommandContext({}, { notify }));
 
-			expect(notify).toHaveBeenCalledWith("No child session yet.", "warning");
+			expect(notify).toHaveBeenCalledWith("No child sessions yet.", "warning");
 		});
 
 		it("asks for a message when /child has none", async () => {
@@ -1804,7 +1814,7 @@ describe("delegate example extension", () => {
 
 			await command("child").handler("   ", createCommandContext(manager, { notify }));
 
-			expect(notify).toHaveBeenCalledWith("Usage: /child <message>", "warning");
+			expect(notify).toHaveBeenCalledWith("Usage: /child [#id] <message>", "warning");
 			expect(calls.prompts).toEqual(["task"]);
 		});
 
@@ -1823,11 +1833,71 @@ describe("delegate example extension", () => {
 
 			expect(calls.steered).toEqual(["use rg, not find"]);
 			expect(calls.prompts).toEqual(["task"]);
-			expect(notify).toHaveBeenCalledWith("Steered the child session.", "info");
+			expect(notify).toHaveBeenCalledWith("Steered child #1: use rg, not find", "info");
 
 			release();
 			await run;
 			expect(calls.steered).toHaveLength(1);
+		});
+
+		it("steers only the named child when two are running", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const notify = vi.fn();
+			const setWidget = vi.fn<WidgetSetter>();
+			// Both runs share one parent session, so both children sit in one registry as live siblings. Each
+			// run is awaited far enough for its handle to register before the next stub replaces the child
+			// factory, and again before the command, so both are running when it arrives.
+			const first = heldRun("first", setWidget, manager);
+			await new Promise((resolve) => setImmediate(resolve));
+			const second = heldRun("second", setWidget, manager);
+			await new Promise((resolve) => setImmediate(resolve));
+
+			await command("child").handler("#1 use rg, not find", createCommandContext(manager, { notify }));
+
+			// The named child is steered while it runs; the other keeps running and its steer is never called.
+			expect(first.stub.calls.steered).toEqual(["use rg, not find"]);
+			expect(second.stub.calls.steered).toEqual([]);
+			expect(notify).toHaveBeenCalledWith("Steered child #1: use rg, not find", "info");
+
+			second.release();
+			await second.run;
+			first.release();
+			await first.run;
+		});
+
+		it("steers the single live child when its id is left out", async () => {
+			const setWidget = vi.fn<WidgetSetter>();
+			const notify = vi.fn();
+			const { stub, release, run, manager } = heldRun("task", setWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+
+			// With one live child the id may be left out: resolution falls back to it, and the notification
+			// still names which child was steered.
+			await command("child").handler("use rg, not find", createCommandContext(manager, { notify }));
+
+			expect(stub.calls.steered).toEqual(["use rg, not find"]);
+			expect(notify).toHaveBeenCalledWith("Steered child #1: use rg, not find", "info");
+
+			release();
+			await run;
+		});
+
+		it("steers the whole message but notifies a one-line preview", async () => {
+			const setWidget = vi.fn<WidgetSetter>();
+			const notify = vi.fn();
+			const { stub, release, run, manager } = heldRun("task", setWidget);
+			await new Promise((resolve) => setImmediate(resolve));
+
+			// Past the 200-character preview cap: the child receives every character, the notification shows
+			// the one-line version oneLine produces.
+			const message = `${"a".repeat(199)} tail`;
+			await command("child").handler(message, createCommandContext(manager, { notify }));
+
+			expect(stub.calls.steered).toEqual([message]);
+			expect(notify).toHaveBeenCalledWith(`Steered child #1: ${"a".repeat(199)}…`, "info");
+
+			release();
+			await run;
 		});
 
 		it("continues the child after its run has finished", async () => {
@@ -1839,51 +1909,91 @@ describe("delegate example extension", () => {
 			await command("child").handler("now check the tests too", createCommandContext(manager, { notify }));
 
 			expect(calls.prompts).toEqual(["task", "now check the tests too"]);
-			expect(notify).toHaveBeenCalledWith("the answer", "info");
+			expect(notify).toHaveBeenCalledWith("#1: the answer", "info");
 		});
 
-		it("reaches the child registered last when two delegations share a turn", async () => {
+		it("addresses the named child when two delegations share a turn", async () => {
 			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			// The agent loop runs one assistant message's tool calls concurrently, so both delegations
-			// overlap. The first session's creation is held open until the second has registered, which makes
-			// the order the registry sees deterministic: the second registers while the first is still
-			// starting, and the first registers last.
-			let releaseFirst!: () => void;
-			const gate = new Promise<void>((resolve) => {
-				releaseFirst = resolve;
-			});
-			let enteredFirst!: () => void;
-			const entered = new Promise<void>((resolve) => {
-				enteredFirst = resolve;
-			});
+			// overlap. Labels are assigned at launch in call order: the first call is #1, the second #2, and
+			// each keeps its own slot instead of replacing the other.
 			const first = createFakeChild({ text: "first answer" });
 			const second = createFakeChild({ text: "second answer" });
 			let callCount = 0;
 			mocks.createAgentSession.mockImplementation(async () => {
 				const child = callCount === 0 ? first.child : second.child;
 				callCount += 1;
-				if (callCount === 1) {
-					enteredFirst();
-					await gate;
-				}
 				return { session: child };
 			});
 
-			const firstRun = tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
-			await entered;
-			const secondRun = tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager));
-			await secondRun;
-			releaseFirst();
-			await firstRun;
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager));
+
+			await command("child").handler("#2 keep going", createCommandContext(manager, { notify }));
+
+			// The named child is continued; the other keeps its own transcript and is left alone.
+			expect(second.calls.prompts).toEqual(["second", "keep going"]);
+			expect(first.calls.prompts).toEqual(["first"]);
+			expect(notify).toHaveBeenCalledWith("#2: second answer", "info");
+		});
+
+		it("asks which child when two are live and none is named", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const notify = vi.fn();
+			stubChild({ text: "answer" });
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+			await tool.execute("test", { task: "second" }, undefined, undefined, createContext(manager));
 
 			await command("child").handler("keep going", createCommandContext(manager, { notify }));
 
-			// /child reaches the child registered last: the first delegation, once its session finished
-			// starting. The other keeps its own transcript but is no longer reachable.
-			expect(first.calls.prompts).toEqual(["first", "keep going"]);
-			expect(second.calls.prompts).toEqual(["second"]);
-			expect(notify).toHaveBeenCalledWith("first answer", "info");
+			expect(notify).toHaveBeenCalledWith("Which child? Live: #1, #2.", "warning");
+		});
+
+		it("lists the live children when an unknown id is given", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const notify = vi.fn();
+			stubChild({ text: "answer" });
+			await tool.execute("test", { task: "first" }, undefined, undefined, createContext(manager));
+
+			await command("child").handler("#9 keep going", createCommandContext(manager, { notify }));
+
+			expect(notify).toHaveBeenCalledWith("No child #9. Live: #1.", "warning");
+		});
+
+		it("lists every live child with its state, depth and task", async () => {
+			const manager = SessionManager.inMemory(tempDir);
+			const notify = vi.fn();
+			let release!: () => void;
+			const blocking = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const first = createFakeChild({ text: "a", promptWait: blocking });
+			const second = createFakeChild({ text: "b" });
+			let callCount = 0;
+			mocks.createAgentSession.mockImplementation(async () => ({
+				session: callCount++ === 0 ? first.child : second.child,
+			}));
+
+			const running = tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(manager),
+			);
+			await new Promise((resolve) => setImmediate(resolve));
+			await tool.execute("test", { task: "count the scripts" }, undefined, undefined, createContext(manager));
+
+			await command("children").handler("", createCommandContext(manager, { notify }));
+
+			expect(notify.mock.calls.map((call) => call[0])).toEqual([
+				"#1 running L1: count the files",
+				"#2 done L1: count the scripts",
+			]);
+
+			release();
+			await running;
 		});
 
 		it("stops the child session on request", async () => {
@@ -1895,7 +2005,7 @@ describe("delegate example extension", () => {
 			await command("child-cancel").handler("", createCommandContext(manager, { notify }));
 
 			expect(calls.abort).toHaveBeenCalledTimes(1);
-			expect(notify).toHaveBeenCalledWith("Cancelled the child session.", "info");
+			expect(notify).toHaveBeenCalledWith("Cancelled child #1.", "info");
 		});
 
 		it("warns when there is no child to stop", async () => {
@@ -1903,7 +2013,7 @@ describe("delegate example extension", () => {
 
 			await command("child-cancel").handler("", createCommandContext({}, { notify }));
 
-			expect(notify).toHaveBeenCalledWith("No child session to stop.", "warning");
+			expect(notify).toHaveBeenCalledWith("No child sessions to stop.", "warning");
 		});
 
 		it("writes the child transcript to a file", async () => {
@@ -1943,7 +2053,7 @@ describe("delegate example extension", () => {
 
 			await command("child-log").handler("", createCommandContext({}, { notify }));
 
-			expect(notify).toHaveBeenCalledWith("No child session to read.", "warning");
+			expect(notify).toHaveBeenCalledWith("No child sessions to read.", "warning");
 		});
 
 		it("reports when the child produced no text", async () => {
@@ -1954,7 +2064,7 @@ describe("delegate example extension", () => {
 
 			await command("child").handler("keep going", createCommandContext(manager, { notify }));
 
-			expect(notify).toHaveBeenCalledWith("The child produced no text.", "info");
+			expect(notify).toHaveBeenCalledWith("#1: produced no text.", "info");
 		});
 
 		it("continues rather than steers a child whose run failed", async () => {
@@ -2266,6 +2376,204 @@ describe("delegate example extension", () => {
 			const texts = harness.session.messages.map(getMessageText);
 			expect(texts).not.toContain("internal step");
 			expect(texts).toContain("the child's answer");
+		});
+	});
+
+	/** What a delegation costs the session above it while children run: how long the call takes, how fast it
+	 * works through the child's event stream, and what the panel and the footer cost under a flood of events.
+	 * The timings are printed and never asserted, because wall clock belongs to the machine running the tests;
+	 * only the bounds, the caps and the redraw counts below are checked. */
+	describe("performance metrics", () => {
+		/** Entries one view keeps, mirroring MAX_ENTRIES in the example: past it the oldest entry is dropped. */
+		const ENTRY_CAP = 200;
+
+		/** Lines the panel may show, the marker included, mirroring WIDGET_LINE_LIMIT in the example. */
+		const PANEL_LINES = 10;
+
+		/** One collected figure: a row of the table this block prints once it is done. */
+		interface Metric {
+			scenario: string;
+			measure: string;
+			value: number;
+			unit: string;
+		}
+
+		const metrics: Metric[] = [];
+
+		function record(scenario: string, measure: string, value: number, unit: string): void {
+			metrics.push({ scenario, measure, value, unit });
+		}
+
+		/** Print the collected figures as one table, so a reader sees the numbers without reading assertions.
+		 * The package runs vitest with `silent: "passed-only"`, so the table needs `--silent=false` to appear. */
+		function printMetrics(): void {
+			if (metrics.length === 0) return;
+			const scenarios = Math.max(...metrics.map((metric) => metric.scenario.length));
+			const measures = Math.max(...metrics.map((metric) => metric.measure.length));
+			console.log("delegate extension overhead, measured while the fake children ran (timings printed only):");
+			for (const metric of metrics) {
+				const value = Number.isInteger(metric.value) ? String(metric.value) : metric.value.toFixed(2);
+				console.log(
+					`  ${metric.scenario.padEnd(scenarios)}  ${metric.measure.padEnd(measures)}  ${value}${metric.unit}`,
+				);
+			}
+		}
+
+		afterAll(printMetrics);
+
+		/** What one child emits per tool call: the start that opens its line and the end that finishes it. */
+		function callEvents(count: number): unknown[] {
+			return Array.from({ length: count }, (_, index) => [
+				{
+					type: "tool_execution_start",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					args: { command: `cmd-${index}` },
+				},
+				{
+					type: "tool_execution_end",
+					toolCallId: `call-${index}`,
+					toolName: "bash",
+					isError: false,
+					durationMs: 40,
+				},
+			]).flat();
+		}
+
+		it("times one delegation and the events it processes", async () => {
+			const calls = 300;
+			const events = callEvents(calls);
+			const setWidget = vi.fn<WidgetSetter>();
+			stubChild({ text: "the answer", events });
+
+			const startedAt = performance.now();
+			const result = await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
+			);
+			const elapsedMs = performance.now() - startedAt;
+
+			expect(result.content[0]).toMatchObject({ type: "text", text: "the answer" });
+			// Whatever the child emitted, no panel draw ever exceeds the lines the TUI keeps.
+			for (const snapshot of widgetLines(setWidget)) expect(snapshot.length).toBeLessThanOrEqual(PANEL_LINES);
+			expect(usageRecords).toHaveLength(1);
+
+			record("1 child", "events processed", events.length, "");
+			record("1 child", "wall time of tool.execute", elapsedMs, "ms");
+			record("1 child", "cost per event", (elapsedMs * 1000) / events.length, "µs");
+			record("1 child", "event throughput", Math.round((events.length * 1000) / elapsedMs), "/s");
+		});
+
+		it("times several children running at once", async () => {
+			const concurrent = 4;
+			const callsPerChild = 50;
+			const children = Array.from({ length: concurrent }, (_, index) =>
+				createFakeChild({ text: `answer ${index}`, events: callEvents(callsPerChild) }),
+			);
+			// The agent loop creates a child per tool call of one assistant message, in call order.
+			let launched = 0;
+			mocks.createAgentSession.mockImplementation(async () => ({ session: children[launched++].child }));
+
+			const setStatus = vi.fn();
+			const manager: object = SessionManager.inMemory(tempDir);
+			const options = { hasUI: true, setWidget: () => {}, setStatus };
+			const startedAt = performance.now();
+			// The loop runs one message's tool calls with Promise.all, so these overlap the way real ones do.
+			const results = await Promise.all(
+				Array.from({ length: concurrent }, (_, index) =>
+					tool.execute("test", { task: `task ${index}` }, undefined, undefined, createContext(manager, options)),
+				),
+			);
+			const elapsedMs = performance.now() - startedAt;
+			const eventCount = concurrent * callsPerChild * 2;
+
+			for (const [index, result] of results.entries()) {
+				expect(result.content[0]).toMatchObject({ type: "text", text: `answer ${index}` });
+			}
+			// Four children at once: each kept its own label on the footer and its own usage record, and none was
+			// evicted at four live children, so every subscription stayed attached to its own child.
+			expect(usageRecords).toHaveLength(concurrent);
+			const labelled = new Set(setStatus.mock.calls.map((call) => call[0] as string));
+			for (let index = 1; index <= concurrent; index += 1) expect(labelled.has(`delegate #${index}`)).toBe(true);
+			for (const child of children) expect(child.calls.unsubscribed[0]).not.toHaveBeenCalled();
+
+			record(`${concurrent} children`, "events processed", eventCount, "");
+			record(`${concurrent} children`, "wall time of the batch", elapsedMs, "ms");
+			record(`${concurrent} children`, "cost per event", (elapsedMs * 1000) / eventCount, "µs");
+			record(`${concurrent} children`, "event throughput", Math.round((eventCount * 1000) / elapsedMs), "/s");
+		});
+
+		it("holds the panel bounds under a flood of events", async () => {
+			const calls = 500;
+			const events = callEvents(calls);
+			const setWidget = vi.fn<WidgetSetter>();
+			stubChild({ text: "the answer", events });
+
+			const startedAt = performance.now();
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
+			);
+			const elapsedMs = performance.now() - startedAt;
+
+			const snapshots = widgetLines(setWidget);
+			for (const snapshot of snapshots) expect(snapshot.length).toBeLessThanOrEqual(PANEL_LINES);
+			// Two redraws per call, the one when it starts and the one when it ends: nothing else draws, so the
+			// flood costs one draw per event and no more.
+			expect(snapshots).toHaveLength(events.length);
+
+			const shown = snapshots.at(-1) ?? [];
+			// The marker counts what the view holds past the visible lines, so its count names the entry cap: with
+			// the cap the view holds ENTRY_CAP entries and drops ENTRY_CAP less the visible lines. Without it the
+			// marker would count the whole flood, and the panel would carry more lines than the TUI keeps.
+			expect(shown).toHaveLength(PANEL_LINES);
+			expect(shown[0]).toBe(`... ${ENTRY_CAP - (PANEL_LINES - 1)} earlier`);
+			expect(shown.at(-1)).toContain(`cmd-${calls - 1}`);
+
+			record(`${calls}-call flood`, "events processed", events.length, "");
+			record(`${calls}-call flood`, "panel redraws", snapshots.length, "");
+			record(`${calls}-call flood`, "entries kept", ENTRY_CAP, "");
+			record(`${calls}-call flood`, "lines dropped", ENTRY_CAP - (PANEL_LINES - 1), "");
+			record(`${calls}-call flood`, "wall time of tool.execute", elapsedMs, "ms");
+		});
+
+		it("redraws the tally once per message of a burst", async () => {
+			const bursts = 12;
+			const setStatus = vi.fn();
+			stubChild({
+				text: "the answer",
+				events: Array.from({ length: bursts }, (_, index) => ({
+					type: "message_end",
+					message: messageWithUsage(100, 20 * (index + 1)),
+				})),
+			});
+
+			const startedAt = performance.now();
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
+			);
+			const elapsedMs = performance.now() - startedAt;
+
+			// One redraw per message that spent, plus the one the finished run draws so the total is on the footer
+			// before the parent goes idle. The footer renders once per message, not once per token.
+			const tallyDraws = setStatus.mock.calls.filter((call) => call[0] === "delegate-tally").length;
+			expect(tallyDraws).toBe(bursts + 1);
+			expect(lastTally(setStatus)).toBe("delegations 1 · ↑1.2k ↓1.6k");
+
+			record(`${bursts}-message burst`, "messages with usage", bursts, "");
+			record(`${bursts}-message burst`, "tally redraws", tallyDraws, "");
+			record(`${bursts}-message burst`, "footer updates", setStatus.mock.calls.length, "");
+			record(`${bursts}-message burst`, "wall time of tool.execute", elapsedMs, "ms");
 		});
 	});
 });

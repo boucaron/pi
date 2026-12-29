@@ -7,6 +7,10 @@
  * parent transcript. Its session is a file of its own whose header points back at the parent's file,
  * and the parent records which child ran and what it cost.
  *
+ * Concurrent children each get a label at launch (`#1`, `#2`, …) that their footer label, panel and
+ * transcript record carry; the commands below address one child by label, and with a single live child
+ * the label may be left out. Past eight live children the oldest finished one is dropped.
+ *
  * Recursion is bounded by the depth passed at each call: a session at MAX_DEPTH refuses instead of
  * spawning, so a chain stops after four generations.
  *
@@ -110,14 +114,16 @@ function addTokens(totals: Tokens, tokens: Tokens | undefined): void {
 const DELEGATION_ENTRY = "delegate";
 
 /**
- * What a delegation recorded about the session below it: which child ran, where its file is when it got
- * one, how deep it ran, and how the run ended. `stopReason` is the stop reason of the child's last
- * assistant message — `stop`/`toolUse` completed, `aborted` was cancelled, `error` failed — and is absent
- * when the child produced no assistant message at all. A refusal names no child, because none was created.
+ * What a delegation recorded about the session below it: which child ran — its label and session id —
+ * where its file is when it got one, how deep it ran, and how the run ended. `stopReason` is the stop
+ * reason of the child's last assistant message — `stop`/`toolUse` completed, `aborted` was cancelled,
+ * `error` failed — and is absent when the child produced no assistant message at all. A refusal names no
+ * child, because none was created.
  */
 type DelegationRecord =
 	| {
 			kind: "delegated";
+			child: string;
 			sessionId: string;
 			sessionFile?: string;
 			depth: number;
@@ -177,40 +183,106 @@ function tallyLine(tally: DelegationTally): string {
 	return `delegations ${tally.delegations} · ↑${formatTokens(tally.totals.input)} ↓${formatTokens(tally.totals.output)}${cachePart}`;
 }
 
-/** Widget key for the live child activity view. */
-const WIDGET_KEY = "delegate";
+/** Widget and footer-status key for one child's live view, so concurrent children draw side by side
+ * instead of overwriting each other's panel and label. The footer prints status text, not the key, so
+ * which child a label belongs to lives in the text; statuses sort by key, so the tally prints after
+ * every child's label. */
+function childKey(label: string): string {
+	return `delegate ${label}`;
+}
 
-/** Footer status key for the delegation label. The footer prints status text, not the key, so the
- * label lives in the text itself. */
-const STATUS_KEY = "delegate";
-
-/** Footer status key for the tally. Distinct from STATUS_KEY so the running label can clear while the
- * tally stays; the footer sorts statuses by key, so the tally prints after the label. */
+/** Footer status key for the tally. Distinct from the per-child keys so the running labels can clear
+ * while the tally stays. */
 const TALLY_KEY = "delegate-tally";
 
 /** The live view of one child's activity, as `createActivityView()` below builds it. */
 type ActivityView = ReturnType<typeof createActivityView>;
 
-/** The child of the current or last delegation, keyed by the parent's session manager. */
+/** One live child session, addressed by its label while the parent runs several children at once. */
 interface ChildHandle {
+	/** The child's id, `#1`, `#2`, … assigned at launch in spawn order; what the commands take. */
+	label: string;
+	/** A preview of the task it was given, which `/children` lists next to its state. */
+	task: string;
 	session: AgentSession;
-	/** The child's session manager: the key its relay is registered under, so a replacement can drop it. */
+	/** The child's session manager: the key its relay is registered under, so eviction can drop it. */
 	manager: SessionManager;
 	/** True while the child's run is in flight, so a message steers instead of starting a new turn. */
 	running: boolean;
 	/** The view drawing the child, so `/child-detail` reaches it after the tool call returned. Undefined
 	 * once the run ended and its panel was cleared, which is when there is nothing left to develop. */
 	readonly view: ActivityView | undefined;
-	/** Detach the tally subscriber. Called when the child is replaced or the parent session ends. */
+	/** Detach the tally subscriber. Called when the child is evicted or the parent session ends. */
 	dispose(): void;
 }
 
 /**
- * The live child sessions, so `/child`, `/child-cancel` and `/child-log` can reach one after the tool
- * call has returned. Keyed by session manager for the same reason as `sessionDepth`: that object is
- * unique per session and available in every tool call and command context.
+ * One parent's live children, so `/child`, `/child-cancel` and `/children` can reach any of them after a
+ * tool call has returned. Handles are keyed by their label: one counter assigns labels per parent at
+ * launch, so labels are unique and concurrent children each keep a slot of their own instead of the
+ * second replacing the first. Keyed by session manager for the same reason as `sessionDepth`: that object
+ * is unique per session and available in every tool call and command context.
  */
-const childSessions = new WeakMap<object, ChildHandle>();
+interface ChildRegistry {
+	handles: Map<string, ChildHandle>;
+	nextLabel: number;
+}
+
+const childRegistries = new WeakMap<object, ChildRegistry>();
+
+/** Past this many children the oldest finished one is dropped, so a long session does not keep every
+ * child alive forever. A running child is never dropped. */
+const MAX_LIVE_CHILDREN = 8;
+
+/** The registry for a session: a root starts its own on first delegation, later delegations find it. */
+function registryFor(sessionManager: object): ChildRegistry {
+	const existing = childRegistries.get(sessionManager);
+	if (existing) return existing;
+	const registry: ChildRegistry = { handles: new Map(), nextLabel: 1 };
+	childRegistries.set(sessionManager, registry);
+	return registry;
+}
+
+/** What a command's arguments named: the child it addresses and the arguments left after its id. */
+interface ChildTarget {
+	handle: ChildHandle;
+	rest: string;
+}
+
+/** Which child a command resolves to: one of them, none at all, or several with no id that resolves. */
+type ChildResolution =
+	| { kind: "child"; target: ChildTarget }
+	| { kind: "none" }
+	| { kind: "ambiguous"; message: string };
+
+/**
+ * Resolve which child a command addresses from its arguments. A leading `#N` or `N` names one live child
+ * and the rest of the arguments follow it; with exactly one live child the id may be left out, so
+ * `/child <message>` keeps working unchanged; with several children an unknown or missing id lists the
+ * live ones instead of guessing.
+ */
+function resolveChild(registry: ChildRegistry | undefined, args: string): ChildResolution {
+	const handles = registry?.handles;
+	if (handles === undefined || handles.size === 0) return { kind: "none" };
+	const trimmed = args.trim();
+	const match = /^#?(\d+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+	if (match !== null) {
+		const handle = handles.get(`#${match[1]}`);
+		if (handle === undefined)
+			return { kind: "ambiguous", message: `No child #${match[1]}. Live: ${liveLabels(handles)}.` };
+		return { kind: "child", target: { handle, rest: match[2] ?? "" } };
+	}
+	if (handles.size === 1) {
+		const only = [...handles.values()][0];
+		return { kind: "child", target: { handle: only, rest: trimmed } };
+	}
+	return { kind: "ambiguous", message: `Which child? Live: ${liveLabels(handles)}.` };
+}
+
+/** The live labels of one registry, for a message that lists what can be addressed. */
+function liveLabels(handles: Map<string, ChildHandle>): string {
+	return [...handles.keys()].join(", ");
+}
 
 /**
  * One thing a session observed about the session below it. A middle session has no screen of its own,
@@ -423,7 +495,7 @@ function createDetailComponent(label: string, text: string, limit: number): Comp
  */
 function createActivityView(
 	ctx: ExtensionToolContext,
-	options: { level?: number; forward?: (event: ActivityEvent) => void } = {},
+	options: { key: string; level?: number; forward?: (event: ActivityEvent) => void },
 ) {
 	/** The depth of the session this view watches, counted from the parent's own session. */
 	const level = options.level ?? 1;
@@ -449,7 +521,7 @@ function createActivityView(
 			if (entry) {
 				// The factory receives the live theme from the TUI, so the developed view re-colors when the
 				// theme changes without the extension having to redraw it.
-				ctx.ui.setWidget(WIDGET_KEY, (_tui, theme) =>
+				ctx.ui.setWidget(options.key, (_tui, theme) =>
 					createDetailComponent(entryLabel(entry, theme), detailTextOf(entry), DETAIL_LINES),
 				);
 				return;
@@ -463,7 +535,7 @@ function createActivityView(
 		const visible = withTurn.slice(-(WIDGET_LINE_LIMIT - 1));
 		const dropped = withTurn.length - visible.length;
 		ctx.ui.setWidget(
-			WIDGET_KEY,
+			options.key,
 			dropped > 0 ? [ctx.ui.theme.fg("dim", `... ${dropped} earlier`), ...visible] : visible,
 		);
 	};
@@ -609,6 +681,13 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
+			// The label is assigned here, at launch, so every later step — footer label, panel key, handle and
+			// transcript record — names the same child. Two delegate calls in one assistant message run
+			// concurrently and each takes the next number.
+			const registry = registryFor(ctx.sessionManager);
+			const label = `#${registry.nextLabel}`;
+			registry.nextLabel += 1;
+
 			const tally = tallyFor(ctx.sessionManager);
 			const childDepth = myDepth + 1;
 			// The child gets a session file of its own when the parent has one, and its header points back at
@@ -657,18 +736,6 @@ export default function (pi: ExtensionAPI) {
 				if (config) childRuntime.registerProvider(providerId, config);
 			}
 
-			// The replaced child loses its subscriber: two subscriptions on one tally would draw widget lines
-			// for a session the parent no longer reaches. Its relay goes with it, or a sink still pointing at
-			// the finished run's view keeps that view alive. A replaced child whose run is still in flight keeps
-			// its subscriber, or its spend would never be counted: two delegate calls in one assistant message
-			// run concurrently, and the second's teardown must not unsubscribe the first. The in-flight one
-			// reclaims itself in its own `finally`, once it has recorded what it spent.
-			const replaced = childSessions.get(ctx.sessionManager);
-			if (replaced && !replaced.running) {
-				replaced.dispose();
-				nestedRelay.delete(replaced.manager);
-			}
-
 			const { session: child } = await createAgentSession({
 				sessionManager: childManager,
 				resourceLoader,
@@ -687,6 +754,7 @@ export default function (pi: ExtensionAPI) {
 			// so the grandchild's activity reaches the parent's widget instead of stopping at a session with no
 			// screen. A root session finds no sink and simply draws its own view.
 			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx, {
+				key: childKey(label),
 				level: childDepth,
 				forward: nestedRelay.get(ctx.sessionManager),
 			});
@@ -698,8 +766,9 @@ export default function (pi: ExtensionAPI) {
 			// nested delegation reports the grandchild's depth from here: the child is headless and its own
 			// extension has no UI to draw with, so createAgentSession gives it a no-op UI context.
 			const showStatus = (what: string, level: number) => {
-				if (ctx.hasUI)
-					ctx.ui.setStatus(STATUS_KEY, `${ctx.ui.theme.fg("accent", "delegate")}: ${what} (L${level})`);
+				if (!ctx.hasUI) return;
+				const name = ctx.ui.theme.fg("accent", `delegate ${label}`);
+				ctx.ui.setStatus(childKey(label), `${name}: ${what} (L${level})`);
 			};
 			// Persistent counterpart: the tally stays on the footer while the parent is idle, because only an
 			// extension reload or a session switch clears footer statuses. Redrawn after each run, so it also
@@ -726,7 +795,7 @@ export default function (pi: ExtensionAPI) {
 				switch (event.type) {
 					case "turn_start":
 						// The finished run dropped the view, so a continued turn draws a fresh one.
-						view ??= createActivityView(ctx);
+						view ??= createActivityView(ctx, { key: childKey(label) });
 						partial = "";
 						view.turn();
 						return;
@@ -803,11 +872,13 @@ export default function (pi: ExtensionAPI) {
 				}
 			});
 
-			// Reachable by the commands below until this session is replaced. The subscriber outlives the run:
-			// `/child` continues this session afterwards, and what it spends still belongs to the tally.
-			// The view is read through a getter, because the run replaces it when it ends and a continued turn
-			// draws a fresh one: `/child-detail` has to follow whichever view is live.
+			// Reachable by the commands below until it is evicted or the parent session ends. The subscriber
+			// outlives the run: `/child` continues this session afterwards, and what it spends still belongs
+			// to the tally. The view is read through a getter, because the run replaces it when it ends and a
+			// continued turn draws a fresh one: `/child-detail` has to follow whichever view is live.
 			const handle: ChildHandle = {
+				label,
+				task: taskPreview,
 				session: child,
 				manager: childManager,
 				running: true,
@@ -816,7 +887,16 @@ export default function (pi: ExtensionAPI) {
 				},
 				dispose: unsubscribe,
 			};
-			childSessions.set(ctx.sessionManager, handle);
+			registry.handles.set(label, handle);
+			// Past the bound, drop the oldest finished children so a long session does not keep every child
+			// alive forever. A running child is never dropped: its spend is still being counted.
+			while (registry.handles.size > MAX_LIVE_CHILDREN) {
+				const evicted = [...registry.handles.entries()].find(([, candidate]) => !candidate.running);
+				if (evicted === undefined) break;
+				registry.handles.delete(evicted[0]);
+				evicted[1].dispose();
+				nestedRelay.delete(evicted[1].manager);
+			}
 
 			// Abort is cooperative: the child shares this process, so cancelling asks it to stop
 			// rather than killing anything.
@@ -850,8 +930,8 @@ export default function (pi: ExtensionAPI) {
 				// The run is over: drop the live view and the footer label so the parent shows only the result.
 				// A failed run keeps both, because they are what shows what went wrong and how deep it got.
 				if (ctx.hasUI && !failed) {
-					ctx.ui.setWidget(WIDGET_KEY, undefined);
-					ctx.ui.setStatus(STATUS_KEY, undefined);
+					ctx.ui.setWidget(childKey(label), undefined);
+					ctx.ui.setStatus(childKey(label), undefined);
 				}
 				// What the run cost and which session ran, recorded once it is over. A failed run is recorded
 				// too: it spent tokens, and its child's file is where the failure can be read. pi writes a
@@ -860,6 +940,7 @@ export default function (pi: ExtensionAPI) {
 				const stopReason = lastStopReason(child);
 				pi.appendEntry<DelegationRecord>(DELEGATION_ENTRY, {
 					kind: "delegated",
+					child: label,
 					sessionId: childManager.getSessionId(),
 					sessionFile:
 						child.state.messages.length === 0 && (failed || signal?.aborted === true)
@@ -872,13 +953,6 @@ export default function (pi: ExtensionAPI) {
 				// No model in the context means nothing to name the spend with; the child's own session file
 				// still carries the model its entries ran on.
 				if (ctx.model) pi.appendUsage(subagentUsage(spent, ctx.model));
-				// A sibling delegation replaced this child mid-run, so its handle is no longer this session's
-				// child: the subscriber it kept while running is now the only leak left, so detach it here —
-				// after the record above, which is what the subscriber was counting.
-				if (childSessions.get(ctx.sessionManager) !== handle) {
-					handle.dispose();
-					nestedRelay.delete(handle.manager);
-				}
 			}
 
 			// The child session is left alive on purpose, so the run can still be inspected or stopped
@@ -892,66 +966,104 @@ export default function (pi: ExtensionAPI) {
 			if (stopReason === "error") {
 				return {
 					content: [{ type: "text", text: text ?? partial }],
-					details: { depth: childDepth, stopReason, partial: true },
+					details: { depth: childDepth, child: label, stopReason, partial: true },
 					isError: true,
 				};
 			}
 
 			return {
 				content: [{ type: "text", text: text ?? "" }],
-				details: { depth: childDepth, aborted: signal?.aborted === true },
+				details: { depth: childDepth, child: label, aborted: signal?.aborted === true },
 			};
 		},
 	});
 
-	// Interaction with the child while or after a delegation. Extension commands execute immediately,
+	// Interaction with a child while or after a delegation. Extension commands execute immediately,
 	// even while the parent streams (agent-session.ts:2217, dispatched first at 2235 before any queueing),
-	// so `/child` reaches a child whose run is still in flight.
+	// so `/child` reaches a child whose run is still in flight. Each command addresses one child by its
+	// label; with a single live child the label may be left out.
 	pi.registerCommand("child", {
-		description: "Send a message to the child session: steer it while it runs, continue it afterwards",
+		description:
+			"Send a message to a child session: steer it while it runs, continue it afterwards (/child [#id] <message>)",
 		async handler(args, ctx) {
-			const childHandle = childSessions.get(ctx.sessionManager);
-			if (!childHandle) {
-				ctx.ui.notify("No child session yet.", "warning");
+			const resolution = resolveChild(childRegistries.get(ctx.sessionManager), args);
+			if (resolution.kind === "none") {
+				ctx.ui.notify("No child sessions yet.", "warning");
 				return;
 			}
-			const message = args.trim();
+			if (resolution.kind === "ambiguous") {
+				ctx.ui.notify(resolution.message, "warning");
+				return;
+			}
+			const { handle } = resolution.target;
+			const message = resolution.target.rest.trim();
 			if (!message) {
-				ctx.ui.notify("Usage: /child <message>", "warning");
+				ctx.ui.notify("Usage: /child [#id] <message>", "warning");
 				return;
 			}
 
-			if (childHandle.running) {
-				await childHandle.session.steer(message);
-				ctx.ui.notify("Steered the child session.", "info");
+			if (handle.running) {
+				// The steer carries the whole message; only the notification is shortened, so a long message still
+				// reaches the child intact while the footer stays one line.
+				await handle.session.steer(message);
+				ctx.ui.notify(`Steered child ${handle.label}: ${oneLine(message, 200)}`, "info");
 				return;
 			}
 
-			await childHandle.session.prompt(message);
-			const answer = childHandle.session.getLastAssistantText();
-			ctx.ui.notify(answer ? oneLine(answer, 200) : "The child produced no text.", "info");
+			await handle.session.prompt(message);
+			const answer = handle.session.getLastAssistantText();
+			ctx.ui.notify(`${handle.label}: ${answer ? oneLine(answer, 200) : "produced no text."}`, "info");
 		},
 	});
 
 	pi.registerCommand("child-cancel", {
-		description: "Stop the child session",
-		async handler(_args, ctx) {
-			const childHandle = childSessions.get(ctx.sessionManager);
-			if (!childHandle) {
-				ctx.ui.notify("No child session to stop.", "warning");
+		description: "Stop a child session (/child-cancel [#id])",
+		async handler(args, ctx) {
+			const resolution = resolveChild(childRegistries.get(ctx.sessionManager), args);
+			if (resolution.kind === "none") {
+				ctx.ui.notify("No child sessions to stop.", "warning");
 				return;
 			}
-			await childHandle.session.abort();
-			ctx.ui.notify("Cancelled the child session.", "info");
+			if (resolution.kind === "ambiguous") {
+				ctx.ui.notify(resolution.message, "warning");
+				return;
+			}
+			await resolution.target.handle.session.abort();
+			ctx.ui.notify(`Cancelled child ${resolution.target.handle.label}.`, "info");
+		},
+	});
+
+	pi.registerCommand("children", {
+		description: "List the live child sessions: id, state, depth and task",
+		async handler(_args, ctx) {
+			const registry = childRegistries.get(ctx.sessionManager);
+			if (registry === undefined || registry.handles.size === 0) {
+				ctx.ui.notify("No child sessions yet.", "warning");
+				return;
+			}
+			for (const handle of registry.handles.values()) {
+				const depth = sessionDepth.get(handle.manager) ?? 0;
+				const state = handle.running ? "running" : "done";
+				ctx.ui.notify(`${handle.label} ${state} L${depth}: ${handle.task}`, "info");
+			}
 		},
 	});
 
 	// The panel shows one line per entry, which is too little to tell a slow step from a stuck one. This
 	// develops the newest entry over more lines, and works while the child runs or after it ended.
 	pi.registerCommand("child-detail", {
-		description: "Develop the newest child line in full, or back to the compact panel",
-		async handler(_args, ctx) {
-			const view = childSessions.get(ctx.sessionManager)?.view;
+		description: "Develop the newest child line in full, or back to the compact panel (/child-detail [#id])",
+		async handler(args, ctx) {
+			const resolution = resolveChild(childRegistries.get(ctx.sessionManager), args);
+			if (resolution.kind === "none") {
+				ctx.ui.notify("No child activity to develop.", "warning");
+				return;
+			}
+			if (resolution.kind === "ambiguous") {
+				ctx.ui.notify(resolution.message, "warning");
+				return;
+			}
+			const view = resolution.target.handle.view;
 			if (!view) {
 				ctx.ui.notify("No child activity to develop.", "warning");
 				return;
@@ -962,13 +1074,18 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("child-log", {
-		description: "Write the child session's transcript to a file to inspect it",
-		async handler(_args, ctx) {
-			const childHandle = childSessions.get(ctx.sessionManager);
-			if (!childHandle) {
-				ctx.ui.notify("No child session to read.", "warning");
+		description: "Write the child session's transcript to a file to inspect it (/child-log [#id])",
+		async handler(args, ctx) {
+			const resolution = resolveChild(childRegistries.get(ctx.sessionManager), args);
+			if (resolution.kind === "none") {
+				ctx.ui.notify("No child sessions to read.", "warning");
 				return;
 			}
+			if (resolution.kind === "ambiguous") {
+				ctx.ui.notify(resolution.message, "warning");
+				return;
+			}
+			const childHandle = resolution.target.handle;
 			const lines = childHandle.session.state.messages
 				.map(transcriptLine)
 				.filter((line): line is string => line !== undefined);
@@ -986,12 +1103,16 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	// The child outlives its run so it can be steered or read afterwards, which keeps its tally subscriber
-	// attached. Detach it when the parent session ends, or the child stays subscribed past its usefulness.
+	// Children outlive their runs so they can be steered or read afterwards, which keeps their tally
+	// subscribers attached. Detach them all when the parent session ends, or they stay subscribed past
+	// their usefulness.
 	pi.on("session_shutdown", (_event, ctx) => {
-		const handle = childSessions.get(ctx.sessionManager);
-		childSessions.delete(ctx.sessionManager);
-		if (handle) nestedRelay.delete(handle.manager);
-		handle?.dispose();
+		const registry = childRegistries.get(ctx.sessionManager);
+		childRegistries.delete(ctx.sessionManager);
+		if (registry === undefined) return;
+		for (const handle of registry.handles.values()) {
+			nestedRelay.delete(handle.manager);
+			handle.dispose();
+		}
 	});
 }

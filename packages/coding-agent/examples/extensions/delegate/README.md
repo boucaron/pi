@@ -19,7 +19,7 @@ unfinished business.
   file, so either side leads to the other. A parent started with `--no-session` keeps no file, so its
   children stay in memory.
 - **The delegation is recorded in the parent's transcript**: one custom entry per call names the child —
-  its session id, the depth it ran at, whether the run was aborted, and the child's stop reason (`stop`/
+  its label and session id, the depth it ran at, whether the run was aborted, and the child's stop reason (`stop`/
   `toolUse` completed, `aborted` cancelled, `error` failed); a refusal names no child because none was
   created. The session file is named whenever the child has one: pi writes a session file only once the
   child has a conversation message, so a run aborted or failed before its first message leaves no file
@@ -41,9 +41,12 @@ unfinished business.
   `isError` result instead of spawning.
 - **Uniform children**: every level uses the same loader shape and gets compaction, so a child behaves
   like the parent rather than like a specially configured last level. Recursion stops at the depth guard.
-- **Interaction with the child**: `/child <message>` steers a child that is still running, or continues
-  the finished one; `/child-cancel` stops it; `/child-detail` develops the newest line in full; `/child-log`
-  writes its transcript to a file.
+- **Interaction with the child**: each child gets a label at launch (`#1`, `#2`, …) that its footer
+  label, panel and transcript record carry, so concurrent children are addressed individually:
+  `/child [#id] <message>` steers a running child or continues a finished one, `/child-cancel [#id]`
+  stops one, `/children` lists every live child with its state, depth and task, and `/child-detail` /
+  `/child-log` read one. With a single live child the id may be left out; past eight live children the
+  oldest finished one is dropped.
 - **Live output in the parent**: the child's text deltas are bridged into the tool call via
   `onUpdate`, so progress appears inside the parent's tool card.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
@@ -64,7 +67,7 @@ unfinished business.
   it sees to the level above through a registry keyed by session manager, and the parent draws it one level
   deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
   parent's context and out of the transcript; only the top level's widget shows it, cleared with the run.
-- **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
+- **Footer label**: a status line under the footer stats reads `delegate #N: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. The parent draws every level, including
   nested ones: the child is headless and its own extension has no UI to draw with, so the parent watches
   the child's `delegate` call in the event stream it subscribes to and labels it one deeper. It is cleared
@@ -85,7 +88,8 @@ unfinished business.
   `appendUsage()` — except a delegation's own `subagent` record, which repeats spend the child's messages
   already counted. What it does not count is the parent's own tokens. A child kept alive after its run is
   still counted: the subscription outlives the delegation, so a child continued with `/child` adds only what
-  that turn spends, and the subscription ends when the parent session ends or a later delegation replaces it.
+  that turn spends, and the subscription ends when the parent session ends or eviction drops the child
+  past the bound of eight live children.
   A level is only counted if
   that child could delegate at all: the child discovers extensions from the agent dir and the project, not
   from the `-e` paths the CLI was started with, so `pi install` is what gives a child the delegate tool.
@@ -110,13 +114,16 @@ instruction under "Return format the caller expects:". Omit it and the child rec
 ### Reaching the child afterwards
 
 ```text
+/children
 /child use rg instead of find
 /child-detail
 /child-cancel
 /child-log
 ```
 
-The child session is kept for the life of the parent session, so these reach the child that ran last.
+Each live child is kept until the parent session ends or eviction drops it past eight. With a single live
+child these commands take no id; with several they take one — `/child 2 ...` or `/child-cancel #2` — and
+an unknown or missing id lists the live ones instead of guessing.
 `/child` while the child runs calls `steer()` — the message joins the run in flight instead of starting
 a new turn; once the run is over it calls `prompt()` and the child keeps its own context. Extension
 commands run immediately even while the parent streams, so the steering is usable mid-run.
@@ -148,10 +155,10 @@ Without that install the guard is never reached by prompting — it is covered o
   The tool copies the parent's registered providers into the child's runtime; credentials still come from
   the agent dir's `auth.json`, so the same keys apply.
 - **Two delegations can share a turn.** The agent loop runs the tool calls of one assistant message
-  concurrently, so two `delegate` calls overlap. Each keeps its own session and its own usage record.
-  The child registry holds one handle per parent session and each delegation replaces it, so `/child`,
-  `/child-cancel`, `/child-detail` and `/child-log` reach whichever child registered last; the other
-  keeps running but is no longer reachable.
+  concurrently, so two `delegate` calls overlap. Each keeps its own session, its own label, its own panel
+  and footer status, and its own usage record; `/child`, `/child-cancel` and friends reach any of them by
+  label. Past eight live children the oldest finished one is dropped, so a long session does not keep
+  every child alive forever.
 - **Same cwd as the parent.** A child in another project would load that project's context files and
   extensions with the parent's privileges, which is why the PoC keeps one directory.
 - **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
