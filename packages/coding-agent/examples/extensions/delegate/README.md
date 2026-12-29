@@ -28,7 +28,11 @@ unfinished business.
   count them; the record carries only what that one run spent — including any nested delegation below it,
   which arrives as the child's own `subagent` record — tokens only, because the example has no prices, and
   it is skipped entirely when the tool context names no model: there would be nothing to name the spend
-  with.
+  with. The record renders itself in the transcript (`pi.registerEntryRenderer()`): one line names the
+  child, the first eight characters of its session id, the depth it ran at and how the run ended
+  (completed, aborted, failed, or the stop reason as it is), and a second line gives the session file —
+  its name collapsed, the full path expanded; a refusal instead names the depth guard that fired and that
+  no child was created.
 - **Engineered context per child**: the child starts from its system prompt plus the pushed
   instruction, so it does not inherit the parent's accumulated transcript. Only its final answer comes
   back.
@@ -44,18 +48,20 @@ unfinished business.
 - **Interaction with the child**: each child gets a label at launch (`#1`, `#2`, …) that its footer
   label, panel and transcript record carry, so concurrent children are addressed individually:
   `/child [#id] <message>` steers a running child or continues a finished one, `/child-cancel [#id]`
-  stops one, `/children` lists every live child with its state, depth and task, and `/child-detail` /
-  `/child-log` read one. With a single live child the id may be left out; past eight live children the
-  oldest finished one is dropped.
+  stops one, `/children` lists every live child with its state, depth, session id prefix and task, and
+  `/child-detail` / `/child-log` read one. With a single live child the id may be left out; past eight live
+  children the oldest finished one is dropped.
 - **Live output in the parent**: the child's text deltas are bridged into the tool call via
   `onUpdate`, so progress appears inside the parent's tool card.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
   shows what it is doing, in order — `~ thinking …` for its thinking, `. bash find src …` while a tool
   runs, then its output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text
-  it is writing. A second round adds a `turn 2` header. The panel shows at most 10 lines, newest at the
-  bottom, with `... N earlier` on top once older lines scroll off; activity beyond 200 entries is dropped,
-  so a long child cannot grow memory without limit. None of this
-  enters the parent session — the widget is display state and is cleared when the child finishes.
+  it is writing. The panel's first line names the child — `#1 · count the files (L1)` — so panels of
+  concurrent children tell apart, and a second round adds a `turn 2` line below it. The panel shows at most
+  10 lines with the newest at the bottom: the header and the `... N earlier` marker are reserved, so eight
+  activity lines fit, and the marker counts what scrolled off once older lines do; activity beyond 200
+  entries is dropped, so a long child cannot grow memory without limit. None of this enters the parent
+  session — the widget is display state and is cleared when the child finishes.
   With `hasUI: false` (print mode) the widget is skipped entirely.
 - **Developing one line**: the panel keeps one line per entry, which is too little to tell a slow step from
   a stuck one. `/child-detail` develops the newest entry over up to 14 lines — the tail is what matters, so
@@ -67,9 +73,11 @@ unfinished business.
   it sees to the level above through a registry keyed by session manager, and the parent draws it one level
   deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
   parent's context and out of the transcript; only the top level's widget shows it, cleared with the run.
-- **Footer label**: a status line under the footer stats reads `delegate #N: <task> (L1)` while the child
-  runs, so the depth is visible before the depth guard ever fires. The parent draws every level, including
-  nested ones: the child is headless and its own extension has no UI to draw with, so the parent watches
+- **Footer label**: a status line under the footer stats reads
+  `delegate #N <session id prefix>: <task> (L1)` while the child runs — the first eight characters of the
+  child's session id tie the line to its session file — so the depth is visible before the depth guard ever
+  fires. The parent draws every level, including nested ones: the child is headless and its own extension
+  has no UI to draw with, so the parent watches
   the child's `delegate` call in the event stream it subscribes to and labels it one deeper. It is cleared
   when the run finishes; a failed run keeps it, next to the error.
 - **Delegation tally**: a second footer status reads `delegations 2 · ↑2.4k ↓680` and stays there

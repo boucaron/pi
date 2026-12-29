@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai";
 import type { Usage } from "@earendil-works/pi-ai/compat";
-import { DefaultResourceLoader, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { type CustomEntry, DefaultResourceLoader, SessionManager, type Theme } from "@earendil-works/pi-coding-agent";
 import type { Mock } from "vitest";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import delegateExtension from "../examples/extensions/delegate/index.ts";
@@ -93,6 +93,14 @@ interface FakeAppend {
 	data?: unknown;
 }
 
+/** A registered entry renderer as the tests drive it: a hand-built entry, the render options the TUI
+ * passes, and the fake theme. */
+type FakeEntryRenderer = (
+	entry: CustomEntry<unknown>,
+	options: { expanded: boolean },
+	theme: Theme,
+) => DetailComponent | undefined;
+
 function createExtension(): {
 	tool: ToolDefinition;
 	commands: Map<string, FakeCommand>;
@@ -100,12 +108,15 @@ function createExtension(): {
 	/** What the extension appended to the session through the API. */
 	appended: FakeAppend[];
 	usageRecords: UsageRecord[];
+	/** Entry renderers the extension registered, keyed by their custom type. */
+	renderers: Map<string, FakeEntryRenderer>;
 } {
 	let registered: ToolDefinition | undefined;
 	const commands = new Map<string, FakeCommand>();
 	const events = new Map<string, EventHandler>();
 	const appended: FakeAppend[] = [];
 	const usageRecords: UsageRecord[] = [];
+	const renderers = new Map<string, FakeEntryRenderer>();
 	const api = {
 		on(event: string, handler: EventHandler) {
 			events.set(event, handler);
@@ -116,6 +127,9 @@ function createExtension(): {
 		registerCommand(name: string, command: FakeCommand) {
 			commands.set(name, command);
 		},
+		registerEntryRenderer(customType: string, renderer: FakeEntryRenderer) {
+			renderers.set(customType, renderer);
+		},
 		appendEntry<T>(customType: string, data?: T) {
 			appended.push({ customType, data });
 		},
@@ -125,7 +139,7 @@ function createExtension(): {
 	} as unknown as ExtensionAPI;
 	delegateExtension(api);
 	if (!registered) throw new Error("delegate extension did not register its tool");
-	return { tool: registered, commands, events, appended, usageRecords };
+	return { tool: registered, commands, events, appended, usageRecords, renderers };
 }
 
 /** A command context: enough of `ExtensionCommandContext` for the handlers, which read the session
@@ -155,8 +169,11 @@ type WidgetSetter = (
 /** Lines the developed view may take, mirroring DETAIL_LINES in the example. */
 const DETAIL_LINES = 14;
 
-/** The theme a UI context carries: colours are identity here, so tests read the text it wraps. */
-const FAKE_THEME = { fg: (_color: string, text: string) => text } as unknown as Theme;
+/** The theme a UI context carries: colours and backgrounds are identity here, so tests read the text they wrap. */
+const FAKE_THEME = {
+	fg: (_color: string, text: string) => text,
+	bg: (_color: string, text: string) => text,
+} as unknown as Theme;
 
 function createContext(
 	sessionManager: object,
@@ -196,6 +213,8 @@ describe("delegate example extension", () => {
 	let appended: FakeAppend[] = [];
 	/** Usage records the extension appended through the API during this test. */
 	let usageRecords: UsageRecord[] = [];
+	/** Entry renderers the extension registered, keyed by their custom type. */
+	let renderers: Map<string, FakeEntryRenderer>;
 	const harnesses: Harness[] = [];
 
 	function createFakeChild(options: {
@@ -316,6 +335,23 @@ describe("delegate example extension", () => {
 		return factory({}, FAKE_THEME).render(width);
 	}
 
+	/** Render one delegation record through the registered entry renderer, so a test can read its lines. */
+	function entryLines(data: unknown, expanded = false, width = 80): readonly string[] {
+		const renderer = renderers.get("delegate");
+		if (!renderer) throw new Error("no delegate entry renderer registered");
+		const entry: CustomEntry<unknown> = {
+			type: "custom",
+			customType: "delegate",
+			id: "entry-1",
+			parentId: null,
+			timestamp: new Date(0).toISOString(),
+			data,
+		};
+		const component = renderer(entry, { expanded }, FAKE_THEME);
+		if (!component) throw new Error("the delegate entry renderer returned no component");
+		return component.render(width);
+	}
+
 	/** A registered command by name, so a test can drive it directly. */
 	function command(name: string): FakeCommand {
 		const found = commands.get(name);
@@ -360,6 +396,7 @@ describe("delegate example extension", () => {
 		events = extension.events;
 		appended = extension.appended;
 		usageRecords = extension.usageRecords;
+		renderers = extension.renderers;
 	});
 
 	afterEach(() => {
@@ -735,6 +772,100 @@ describe("delegate example extension", () => {
 		});
 	});
 
+	/** The transcript record each delegation appends renders itself; these drive the registered renderer. */
+	describe("delegation entry rendering", () => {
+		it("registers a renderer for the delegate entry type", () => {
+			expect(renderers.has("delegate")).toBe(true);
+		});
+
+		it("renders label, session id prefix, depth and end state", () => {
+			const text = entryLines({
+				kind: "delegated",
+				child: "#1",
+				sessionId: "3f2a9c1b-9dab-4c9e-8a85-1c2f6d0e4b71",
+				sessionFile: join(tempDir, "sessions", "child.jsonl"),
+				depth: 1,
+				aborted: false,
+				stopReason: "stop",
+			})
+				.map((line) => line.trim())
+				.join("\n");
+			expect(text).toContain("#1");
+			expect(text).toContain("3f2a9c1b");
+			expect(text).toContain("L1");
+			expect(text).toContain("completed");
+			// Collapsed shows the session file's name, not its whole path.
+			expect(text).toContain("child.jsonl");
+			expect(text).not.toContain(join(tempDir, "sessions", "child.jsonl"));
+		});
+
+		it("shows the full session file path when expanded", () => {
+			// A wide render, so the whole path sits on one line instead of wrapping.
+			const text = entryLines(
+				{
+					kind: "delegated",
+					child: "#1",
+					sessionId: "3f2a9c1b-9dab-4c9e-8a85-1c2f6d0e4b71",
+					sessionFile: join(tempDir, "sessions", "child.jsonl"),
+					depth: 1,
+					aborted: false,
+					stopReason: "stop",
+				},
+				true,
+				120,
+			)
+				.map((line) => line.trim())
+				.join("\n");
+			expect(text).toContain(join(tempDir, "sessions", "child.jsonl"));
+		});
+
+		it("names aborted, failed and silent end states", () => {
+			const aborted = entryLines({
+				kind: "delegated",
+				child: "#2",
+				sessionId: "aaaaaaaa-0000-4000-8000-000000000000",
+				depth: 1,
+				aborted: true,
+				stopReason: "aborted",
+			})
+				.map((line) => line.trim())
+				.join("\n");
+			expect(aborted).toContain("aborted");
+
+			const failed = entryLines({
+				kind: "delegated",
+				child: "#3",
+				sessionId: "bbbbbbbb-0000-4000-8000-000000000000",
+				depth: 1,
+				aborted: false,
+				stopReason: "error",
+			})
+				.map((line) => line.trim())
+				.join("\n");
+			expect(failed).toContain("failed");
+
+			// No stop reason at all: the child produced no assistant message.
+			const silent = entryLines({
+				kind: "delegated",
+				child: "#4",
+				sessionId: "cccccccc-0000-4000-8000-000000000000",
+				depth: 1,
+				aborted: false,
+			})
+				.map((line) => line.trim())
+				.join("\n");
+			expect(silent).toContain("no output");
+		});
+
+		it("names the depth guard for a refusal", () => {
+			const text = entryLines({ kind: "refused", depth: 3 })
+				.map((line) => line.trim())
+				.join("\n");
+			expect(text).toContain("refused");
+			expect(text).toContain("L3");
+		});
+	});
+
 	describe("activity widget", () => {
 		const toolEvents = (partialText?: string) => [
 			{
@@ -774,9 +905,29 @@ describe("delegate example extension", () => {
 			expect(shown.some((line) => line.startsWith("v bash") && line.endsWith("(1.5s)"))).toBe(true);
 		});
 
+		it("names the child on the panel's first line", async () => {
+			const setWidget = vi.fn();
+			stubChild({ text: "answer", events: toolEvents() });
+
+			await tool.execute(
+				"test",
+				{ task: "count the files" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
+			);
+
+			const shown = widgetLines(setWidget).at(-1) ?? [];
+			// The header names the child, so panels of concurrent children tell apart.
+			expect(shown[0]).toContain("#1");
+			expect(shown[0]).toContain("count the files");
+			expect(shown[0]).toContain("(L1)");
+		});
+
 		it("keeps the panel within the lines the TUI shows, newest last", async () => {
 			const setWidget = vi.fn();
-			// Fourteen calls: more than the nine body lines the panel keeps, so the earliest scroll off.
+			// Fourteen calls: more than the eight activity lines that fit under the header and the marker, so the
+			// earliest scroll off.
 			const events = Array.from({ length: 14 }, (_, index) => [
 				{
 					type: "tool_execution_start",
@@ -812,7 +963,9 @@ describe("delegate example extension", () => {
 
 			const last = snapshots.at(-1) ?? [];
 			expect(last).toHaveLength(10);
-			expect(last[0]).toBe("... 5 earlier");
+			// The header names the child on top, and the marker counts what scrolled off below it.
+			expect(last[0]).toContain("#1");
+			expect(last[1]).toBe("... 6 earlier");
 			expect(last.at(-1)).toContain("cmd-13");
 			expect(last.some((line) => line.includes("cmd-0"))).toBe(false);
 		});
@@ -847,14 +1000,15 @@ describe("delegate example extension", () => {
 			const markers = [
 				...new Set(
 					setWidget.mock.calls.flatMap((call) => {
-						const first = (call[1] as string[] | undefined)?.[0];
-						return first?.startsWith("... ") ? [first] : [];
+						const lines = (call[1] as string[] | undefined) ?? [];
+						return lines.filter((line) => line.startsWith("... "));
 					}),
 				),
 			];
-			// One marker line appears once the tenth line arrives, and its count is the number dropped. Each
-			// state is drawn twice, once when the call starts and once when it finishes, so duplicates collapse.
-			expect(markers).toEqual(["... 1 earlier", "... 2 earlier", "... 3 earlier"]);
+			// The marker appears once more activity lines arrive than the eight that fit under the header, and its
+			// count is the number dropped. Each state is drawn twice, once when the call starts and once when it
+			// finishes, so duplicates collapse.
+			expect(markers).toEqual(["... 1 earlier", "... 2 earlier", "... 3 earlier", "... 4 earlier"]);
 		});
 
 		it("clears the widget once the child finishes", async () => {
@@ -872,9 +1026,9 @@ describe("delegate example extension", () => {
 			expect(setWidget.mock.calls.at(-1)?.[1]).toBeUndefined();
 		});
 
-		it("shows the task and the child depth in the footer status", async () => {
+		it("shows the task, the child depth and the session id prefix in the footer status", async () => {
 			const setStatus = vi.fn();
-			stubChild({ text: "answer" });
+			const stub = stubChild({ text: "answer" });
 
 			await tool.execute(
 				"test",
@@ -884,7 +1038,13 @@ describe("delegate example extension", () => {
 				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
-			expect(setStatus.mock.calls.at(0)).toEqual(["delegate #1", "delegate #1: count the TypeScript files (L1)"]);
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			// The id prefix is what ties the footer line to the child's own session file.
+			expect(setStatus.mock.calls.at(0)).toEqual([
+				"delegate #1",
+				`delegate #1 ${childManager.getSessionId().slice(0, 8)}: count the TypeScript files (L1)`,
+			]);
 		});
 
 		it("clears the footer status once the child finishes", async () => {
@@ -904,7 +1064,7 @@ describe("delegate example extension", () => {
 
 		it("labels the grandchild while the child delegates again", async () => {
 			const setStatus = vi.fn();
-			stubChild({
+			const stub = stubChild({
 				text: "answer",
 				events: [
 					{
@@ -932,12 +1092,15 @@ describe("delegate example extension", () => {
 				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget: () => {}, setStatus }),
 			);
 
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+			const short = childManager.getSessionId().slice(0, 8);
 			const labels = setStatus.mock.calls.map((call) => call[1]);
 			// The child is headless, so the parent draws the nested level from its own event stream: the
 			// grandchild's label replaces the child's while that call runs, and the child's label returns.
-			const nested = labels.indexOf("delegate #1: count the Markdown files (L2)");
+			const nested = labels.indexOf(`delegate #1 ${short}: count the Markdown files (L2)`);
 			expect(nested).toBeGreaterThan(0);
-			expect(labels[nested + 1]).toBe("delegate #1: count the TypeScript files (L1)");
+			expect(labels[nested + 1]).toBe(`delegate #1 ${short}: count the TypeScript files (L1)`);
 		});
 
 		it("shows the child's thinking as it happens", async () => {
@@ -1034,7 +1197,51 @@ describe("delegate example extension", () => {
 
 			// The view went with the finished run, so the next turn of a continued child draws its own panel.
 			stub.calls.listeners[0]?.({ type: "turn_start" });
-			expect(setWidget.mock.calls.at(-1)?.[1]).toEqual([]);
+			const redrawn = setWidget.mock.calls.at(-1)?.[1] as string[] | undefined;
+			// The redrawn panel still names the child: the spawn options carry over, header included.
+			expect(redrawn?.[0]).toContain("#1");
+			expect(redrawn?.[0]).toContain("task");
+		});
+
+		it("keeps the child's depth and header when a continued turn redraws its panel", async () => {
+			const setWidget = vi.fn<WidgetSetter>();
+			const stub = stubChild({ text: "answer" });
+			await tool.execute(
+				"test",
+				{ task: "first" },
+				undefined,
+				undefined,
+				createContext(SessionManager.inMemory(tempDir), { hasUI: true, setWidget }),
+			);
+			const childManager = stub.options[0]?.sessionManager;
+			if (!childManager) throw new Error("no child session was created");
+
+			// Delegating from the child makes it a parent at depth 2, so its own activity is indented one level
+			// and its panel header reads L2.
+			const second = stubChild({ text: "answer" });
+			await tool.execute(
+				"test",
+				{ task: "second" },
+				undefined,
+				undefined,
+				createContext(childManager, { hasUI: true, setWidget }),
+			);
+
+			// The depth-2 child's run ended; its next turn draws a fresh panel from the spawn options.
+			const listener = second.calls.listeners[0];
+			if (!listener) throw new Error("the child was never subscribed");
+			listener({ type: "turn_start" });
+			listener({
+				type: "message_update",
+				assistantMessageEvent: { type: "thinking_delta", delta: "checking again" },
+			});
+
+			const shown = widgetLines(setWidget).at(-1) ?? [];
+			expect(shown[0]).toContain("#1");
+			expect(shown[0]).toContain("second");
+			expect(shown[0]).toContain("(L2)");
+			// The depth carried over too: the continued child's own line sits one level below its parent.
+			expect(shown).toContainEqual("  ↳ ~ thinking checking again");
 		});
 	});
 
@@ -1961,7 +2168,7 @@ describe("delegate example extension", () => {
 			expect(notify).toHaveBeenCalledWith("No child #9. Live: #1.", "warning");
 		});
 
-		it("lists every live child with its state, depth and task", async () => {
+		it("lists every live child with its state, depth, session id and task", async () => {
 			const manager = SessionManager.inMemory(tempDir);
 			const notify = vi.fn();
 			let release!: () => void;
@@ -1970,10 +2177,12 @@ describe("delegate example extension", () => {
 			});
 			const first = createFakeChild({ text: "a", promptWait: blocking });
 			const second = createFakeChild({ text: "b" });
+			const created: CreateOptions[] = [];
 			let callCount = 0;
-			mocks.createAgentSession.mockImplementation(async () => ({
-				session: callCount++ === 0 ? first.child : second.child,
-			}));
+			mocks.createAgentSession.mockImplementation(async (createOptions: CreateOptions) => {
+				created.push(createOptions);
+				return { session: callCount++ === 0 ? first.child : second.child };
+			});
 
 			const running = tool.execute(
 				"test",
@@ -1985,11 +2194,17 @@ describe("delegate example extension", () => {
 			await new Promise((resolve) => setImmediate(resolve));
 			await tool.execute("test", { task: "count the scripts" }, undefined, undefined, createContext(manager));
 
+			const firstManager = created[0]?.sessionManager;
+			const secondManager = created[1]?.sessionManager;
+			if (!firstManager || !secondManager) throw new Error("no child sessions were created");
+
 			await command("children").handler("", createCommandContext(manager, { notify }));
 
+			// Each line carries the child's label, state, depth and the first eight characters of its session id,
+			// which ties it to the child's own session file.
 			expect(notify.mock.calls.map((call) => call[0])).toEqual([
-				"#1 running L1: count the files",
-				"#2 done L1: count the scripts",
+				`#1 running L1 · ${firstManager.getSessionId().slice(0, 8)}: count the files`,
+				`#2 done L1 · ${secondManager.getSessionId().slice(0, 8)}: count the scripts`,
 			]);
 
 			release();
@@ -2387,7 +2602,7 @@ describe("delegate example extension", () => {
 		/** Entries one view keeps, mirroring MAX_ENTRIES in the example: past it the oldest entry is dropped. */
 		const ENTRY_CAP = 200;
 
-		/** Lines the panel may show, the marker included, mirroring WIDGET_LINE_LIMIT in the example. */
+		/** Lines the panel may show, the header and the marker included, mirroring WIDGET_LINE_LIMIT in the example. */
 		const PANEL_LINES = 10;
 
 		/** One collected figure: a row of the table this block prints once it is done. */
@@ -2529,17 +2744,19 @@ describe("delegate example extension", () => {
 			expect(snapshots).toHaveLength(events.length);
 
 			const shown = snapshots.at(-1) ?? [];
-			// The marker counts what the view holds past the visible lines, so its count names the entry cap: with
-			// the cap the view holds ENTRY_CAP entries and drops ENTRY_CAP less the visible lines. Without it the
-			// marker would count the whole flood, and the panel would carry more lines than the TUI keeps.
+			// The header names the child on top. The marker counts what the view holds past the visible lines, so
+			// its count names the entry cap: with the cap the view holds ENTRY_CAP entries and drops ENTRY_CAP less
+			// the eight activity lines that fit under the header and the marker. Without it the marker would count
+			// the whole flood, and the panel would carry more lines than the TUI keeps.
 			expect(shown).toHaveLength(PANEL_LINES);
-			expect(shown[0]).toBe(`... ${ENTRY_CAP - (PANEL_LINES - 1)} earlier`);
+			expect(shown[0]).toContain("#1");
+			expect(shown[1]).toBe(`... ${ENTRY_CAP - (PANEL_LINES - 2)} earlier`);
 			expect(shown.at(-1)).toContain(`cmd-${calls - 1}`);
 
 			record(`${calls}-call flood`, "events processed", events.length, "");
 			record(`${calls}-call flood`, "panel redraws", snapshots.length, "");
 			record(`${calls}-call flood`, "entries kept", ENTRY_CAP, "");
-			record(`${calls}-call flood`, "lines dropped", ENTRY_CAP - (PANEL_LINES - 1), "");
+			record(`${calls}-call flood`, "lines dropped", ENTRY_CAP - (PANEL_LINES - 2), "");
 			record(`${calls}-call flood`, "wall time of tool.execute", elapsedMs, "ms");
 		});
 

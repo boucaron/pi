@@ -19,7 +19,7 @@
 
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { StopReason } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
@@ -34,7 +34,7 @@ import {
 	type Theme,
 	type UsageRecord,
 } from "@earendil-works/pi-coding-agent";
-import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { Box, type Component, Text, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const MAX_DEPTH = 3;
@@ -132,6 +132,81 @@ type DelegationRecord =
 	  }
 	| { kind: "refused"; depth: number };
 
+/** The delegated variant of a record, named for the helpers that read one child's finished run. */
+type DelegatedRecord = Extract<DelegationRecord, { kind: "delegated" }>;
+
+/** The first eight characters of a session id: enough to tell concurrent children apart and to search for
+ * the child's session file by it. */
+function shortId(sessionId: string): string {
+	return sessionId.slice(0, 8);
+}
+
+/**
+ * The end state of a finished run, in words and the color that reads them. An abort is what the caller
+ * asked for, so it wins over the stop reason; `error` failed; `stop`/`toolUse` completed; any other
+ * reason shows as it is (`stopped (length)`); and a child that produced no assistant message at all
+ * shows as no output.
+ */
+function endState(record: DelegatedRecord): { word: string; color: "muted" | "success" | "error" } {
+	if (record.aborted) return { word: "aborted", color: "muted" };
+	switch (record.stopReason) {
+		case undefined:
+			return { word: "no output", color: "muted" };
+		case "stop":
+		case "toolUse":
+			return { word: "completed", color: "success" };
+		case "error":
+			return { word: "failed", color: "error" };
+		default:
+			return { word: `stopped (${record.stopReason})`, color: "muted" };
+	}
+}
+
+/**
+ * The transcript line(s) for one delegation record: what ran — its label and the prefix of its session id,
+ * the depth it ran at, how the run ended — and where its session file is. Collapsed shows the file's name,
+ * expanded the full path; the eight-character id prefix is what ties a finished run to the child's session
+ * file without printing a whole uuid on every line. A missing payload is a trust boundary this handles (the
+ * entry is stored data), not a shape the type guarantees.
+ */
+function renderDelegationEntry(data: DelegationRecord | undefined, expanded: boolean, theme: Theme): Component {
+	if (data === undefined) return new Text(theme.fg("dim", "[delegate] record without data"), 0, 0);
+	const box = new Box(1, 1, (text) => theme.bg("customMessageBg", text));
+	switch (data.kind) {
+		case "delegated": {
+			const state = endState(data);
+			const id = theme.fg("muted", shortId(data.sessionId));
+			const depth = theme.fg("dim", `L${data.depth}`);
+			box.addChild(
+				new Text(
+					`${theme.fg("accent", data.child)} · ${id} · ${depth} · ${theme.fg(state.color, state.word)}`,
+					0,
+					0,
+				),
+			);
+			if (data.sessionFile !== undefined) {
+				box.addChild(
+					new Text(
+						`${theme.fg("dim", "session:")} ${expanded ? data.sessionFile : basename(data.sessionFile)}`,
+						0,
+						0,
+					),
+				);
+			}
+			return box;
+		}
+		case "refused":
+			box.addChild(
+				new Text(
+					`${theme.fg("error", "refused")} ${theme.fg("dim", `at L${data.depth}: depth limit (${MAX_DEPTH}) reached, no child created`)}`,
+					0,
+					0,
+				),
+			);
+			return box;
+	}
+}
+
 /** The stop reason of a child's last assistant message, or undefined when it produced none. */
 function lastStopReason(child: AgentSession): StopReason | undefined {
 	const messages = child.state.messages;
@@ -204,6 +279,9 @@ interface ChildHandle {
 	label: string;
 	/** A preview of the task it was given, which `/children` lists next to its state. */
 	task: string;
+	/** The child's session id, captured at spawn; `/children` and the footer status show it shortened (the
+	 * first eight characters), so either surface ties a line to the child's own session file. */
+	sessionId: string;
 	session: AgentSession;
 	/** The child's session manager: the key its relay is registered under, so eviction can drop it. */
 	manager: SessionManager;
@@ -490,12 +568,14 @@ function createDetailComponent(label: string, text: string, limit: number): Comp
 }
 
 /**
- * The widget showing what the child is doing. A tool call keeps the line it started on, while thinking
- * and reply move to the bottom when they change, so the panel ends with what the child is doing now.
+ * The widget showing what the child is doing. Its first line names the child — label, task preview and
+ * depth — so panels of concurrent children tell apart; below it a tool call keeps the line it started on,
+ * while thinking and reply move to the bottom when they change, so the panel ends with what the child is
+ * doing now.
  */
 function createActivityView(
 	ctx: ExtensionToolContext,
-	options: { key: string; level?: number; forward?: (event: ActivityEvent) => void },
+	options: { key: string; label: string; task: string; level?: number; forward?: (event: ActivityEvent) => void },
 ) {
 	/** The depth of the session this view watches, counted from the parent's own session. */
 	const level = options.level ?? 1;
@@ -530,14 +610,17 @@ function createActivityView(
 		const lines = [...entries.values()].map((entry) => activityLine(entry, ctx.ui.theme));
 		const shown = lines.filter((line) => line !== undefined);
 		const withTurn = turns > 1 ? [ctx.ui.theme.fg("muted", `turn ${turns}`), ...shown] : shown;
-		// One line is reserved for the marker, so the panel never exceeds what the TUI keeps and its own
-		// truncation note never appears. What scrolled off is counted here, and the newest line stays last.
-		const visible = withTurn.slice(-(WIDGET_LINE_LIMIT - 1));
+		// Two lines are reserved — the header, which names the child and stays on top, and the marker — so
+		// the panel never exceeds what the TUI keeps and its own truncation note never appears. What scrolled
+		// off is counted here, and the newest line stays last.
+		const visible = withTurn.slice(-(WIDGET_LINE_LIMIT - 2));
 		const dropped = withTurn.length - visible.length;
-		ctx.ui.setWidget(
-			options.key,
-			dropped > 0 ? [ctx.ui.theme.fg("dim", `... ${dropped} earlier`), ...visible] : visible,
-		);
+		const header = `${ctx.ui.theme.fg("accent", options.label)} · ${options.task} (L${level})`;
+		ctx.ui.setWidget(options.key, [
+			header,
+			...(dropped > 0 ? [ctx.ui.theme.fg("dim", `... ${dropped} earlier`)] : []),
+			...visible,
+		]);
 	};
 	/** Remember an entry as the newest one and draw it: this is the entry `/child-detail` develops. */
 	const note = (key: string): void => {
@@ -652,6 +735,13 @@ function createActivityView(
 }
 
 export default function (pi: ExtensionAPI) {
+	// The record each delegation leaves renders here: InteractiveMode skips custom entries with no
+	// registered renderer, so without one the child's session id — what ties a finished run to its session
+	// file — never reaches the screen.
+	pi.registerEntryRenderer<DelegationRecord>(DELEGATION_ENTRY, (entry, { expanded }, theme) =>
+		renderDelegationEntry(entry.data, expanded, theme),
+	);
+
 	pi.registerTool({
 		name: "delegate",
 		label: "Delegate",
@@ -746,29 +836,39 @@ export default function (pi: ExtensionAPI) {
 				thinkingLevel: ctx.thinkingLevel,
 			});
 
+			// The child's id is fixed when its manager was created, so capturing it here gives every later
+			// surface — footer status, `/children`, the transcript record — the same child to name.
+			const childSessionId = childManager.getSessionId();
+			const taskPreview = oneLine(params.task, 30);
 			// Live view of the child in the parent TUI: thinking, tool calls and reply in the order they
 			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
 			// This view watches the session this call creates, at that session's depth. A session that is
 			// itself a child hands what it sees up: its parent registered a sink under this session's manager,
 			// so the grandchild's activity reaches the parent's widget instead of stopping at a session with no
-			// screen. A root session finds no sink and simply draws its own view.
-			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx, {
+			// screen. A root session finds no sink and simply draws its own view. The options stay in one object
+			// so the panel a continued turn draws later carries the same header, level and relay.
+			const viewOptions = {
 				key: childKey(label),
+				label,
+				task: taskPreview,
 				level: childDepth,
 				forward: nestedRelay.get(ctx.sessionManager),
-			});
+			};
+			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx, viewOptions);
 			// Registered before the run, so the first grandchild event is already drawn, and under the child's
 			// manager because that is the manager the child's own extension instance holds as its own.
 			nestedRelay.set(childManager, (event) => view?.observe(event));
 
-			// Footer label: what the child is working on and how deep it is. The level is an argument, because a
-			// nested delegation reports the grandchild's depth from here: the child is headless and its own
-			// extension has no UI to draw with, so createAgentSession gives it a no-op UI context.
+			// Footer label: which child, the prefix of its session id, what it is working on and how deep it is
+			// — the id is what ties a footer line to the child's own session file. The level is an argument,
+			// because a nested delegation reports the grandchild's depth from here: the child is headless and its
+			// own extension has no UI to draw with, so createAgentSession gives it a no-op UI context.
 			const showStatus = (what: string, level: number) => {
 				if (!ctx.hasUI) return;
 				const name = ctx.ui.theme.fg("accent", `delegate ${label}`);
-				ctx.ui.setStatus(childKey(label), `${name}: ${what} (L${level})`);
+				const id = ctx.ui.theme.fg("muted", shortId(childSessionId));
+				ctx.ui.setStatus(childKey(label), `${name} ${id}: ${what} (L${level})`);
 			};
 			// Persistent counterpart: the tally stays on the footer while the parent is idle, because only an
 			// extension reload or a session switch clears footer statuses. Redrawn after each run, so it also
@@ -785,7 +885,6 @@ export default function (pi: ExtensionAPI) {
 			// record and joins this accumulator; the total takes it once through the child's subscription.
 			const spent: Tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-			const taskPreview = oneLine(params.task, 30);
 			showStatus(taskPreview, childDepth);
 			let partial = "";
 			// Streaming into the parent's tool result only means something while this call is running: a child
@@ -794,8 +893,10 @@ export default function (pi: ExtensionAPI) {
 			const unsubscribe = child.subscribe((event) => {
 				switch (event.type) {
 					case "turn_start":
-						// The finished run dropped the view, so a continued turn draws a fresh one.
-						view ??= createActivityView(ctx, { key: childKey(label) });
+						// The finished run dropped the view, so a continued turn draws a fresh one. The spawn
+						// options carry over, so the redrawn panel names the child again and reports at its own
+						// depth with its relay intact.
+						view ??= createActivityView(ctx, viewOptions);
 						partial = "";
 						view.turn();
 						return;
@@ -879,6 +980,7 @@ export default function (pi: ExtensionAPI) {
 			const handle: ChildHandle = {
 				label,
 				task: taskPreview,
+				sessionId: childSessionId,
 				session: child,
 				manager: childManager,
 				running: true,
@@ -1034,7 +1136,7 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("children", {
-		description: "List the live child sessions: id, state, depth and task",
+		description: "List the live child sessions: id, state, depth, session id and task",
 		async handler(_args, ctx) {
 			const registry = childRegistries.get(ctx.sessionManager);
 			if (registry === undefined || registry.handles.size === 0) {
@@ -1044,7 +1146,7 @@ export default function (pi: ExtensionAPI) {
 			for (const handle of registry.handles.values()) {
 				const depth = sessionDepth.get(handle.manager) ?? 0;
 				const state = handle.running ? "running" : "done";
-				ctx.ui.notify(`${handle.label} ${state} L${depth}: ${handle.task}`, "info");
+				ctx.ui.notify(`${handle.label} ${state} L${depth} · ${shortId(handle.sessionId)}: ${handle.task}`, "info");
 			}
 		},
 	});
